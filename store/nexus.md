@@ -55,6 +55,9 @@ There's no telemetry or analytics. Your key is kept in Windows Credential Manage
 [size=4][b]Source[/b][/size]
 Pockymod is open source under the MIT license: [url=https://github.com/imanimal/Pockymod]github.com/imanimal/Pockymod[/url]
 
+[size=4][b]Tips[/b][/size]
+Pockymod is free. If you want to leave a tip, I have a Ko-fi page: [url=https://ko-fi.com/aanimal]ko-fi.com/aanimal[/url]
+
 You need Windows 10 or 11 (64-bit) and a Nexus Mods account.
 ```
 

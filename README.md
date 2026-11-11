@@ -35,3 +35,7 @@ Vortex's mods come in with their profiles and stay in Vortex's format. If an ins
 ## Making things for it
 
 There are short guides for [themes](docs/themes.md), [extensions](docs/extensions.md) and [publishing your own mods](docs/creators.md). To build the app yourself, see [docs/development.md](docs/development.md).
+
+## Tips
+
+Pockymod is free. If you want to leave a tip, I have a [Ko-fi page](https://ko-fi.com/aanimal).

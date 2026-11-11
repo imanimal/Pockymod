@@ -231,9 +231,13 @@ pub async fn ext_open_link(app: AppHandle, ext_id: String, link_id: String) -> R
 /// and Nexus Mods.
 pub const BROWSER_PREFIXES: [&str; 2] = ["https://github.com/imanimal/Pockymod/", "https://www.nexusmods.com/"];
 
+/// The developer's tip page (Settings, About). Only this exact address, not the rest of ko-fi.com.
+pub const TIP_PAGE: &str = "https://ko-fi.com/aanimal";
+
 pub fn browser_url_allowed(url: &str) -> Option<String> {
     let u = url::Url::parse(url).ok()?;
     let s = u.as_str().to_string();
+    if s == TIP_PAGE { return Some(s); }
     // a YouTube video from a mod's or collection's media, watched where the user is signed in (embedded players
     // can ask to sign in "to confirm you're not a bot", and Google refuses sign-ins inside apps)
     if let Some(id) = s.strip_prefix("https://www.youtube.com/watch?v=") {
@@ -242,7 +246,7 @@ pub fn browser_url_allowed(url: &str) -> Option<String> {
     (u.scheme() == "https" && u.username().is_empty() && u.password().is_none() && BROWSER_PREFIXES.iter().any(|p| s.starts_with(p))).then_some(s)
 }
 
-/// Open a page in the default browser. Only this project's GitHub pages and Nexus Mods pages.
+/// Open a page in the default browser. Only this project's GitHub pages, Nexus Mods pages and the tip page.
 #[tauri::command]
 pub async fn open_external(url: String) -> Result<()> {
     let ok = browser_url_allowed(&url).ok_or_else(|| Error::Invalid("Only this project's GitHub and Nexus Mods pages open from here".into()))?;
@@ -362,7 +366,8 @@ mod tests {
         assert!(browser_url_allowed("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=x").is_none());
         assert!(browser_url_allowed("https://www.youtube.com/redirect?q=evil").is_none());
         assert!(browser_url_allowed("https://www.nexusmods.com/cyberpunk2077/mods/107").is_some());
-        for bad in ["http://www.nexusmods.com/x", "https://github.com/imanimal/other", "https://github.com/imanimal/Pockymod/../x/",
+        assert!(browser_url_allowed(TIP_PAGE).is_some());
+        for bad in ["https://ko-fi.com/someoneelse", "https://ko-fi.com/aanimal/shop", "http://ko-fi.com/aanimal", "http://www.nexusmods.com/x", "https://github.com/imanimal/other", "https://github.com/imanimal/Pockymod/../x/",
             "https://www.nexusmods.com.evil.example/", "https://user@www.nexusmods.com/", "file:///c:/x", "javascript:alert(1)"] {
             assert!(browser_url_allowed(bad).is_none(), "{bad}");
         }

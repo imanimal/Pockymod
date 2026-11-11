@@ -476,6 +476,18 @@ export const ICONS = {
     ".#.#.#.#.",
     ".........",
   ],
+  // a steaming cup: the Ko-fi link
+  cup: [
+    "..#..#...",
+    "...#..#..",
+    ".........",
+    "#######..",
+    "#.....###",
+    "#.....#.#",
+    "#.....###",
+    ".#...#...",
+    "..###....",
+  ],
 } as const;
 
 export type IconName = keyof typeof ICONS;

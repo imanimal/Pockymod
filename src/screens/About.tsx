@@ -1,8 +1,11 @@
-// Settings: version and update check, how the app was made, and the experiments (mod.io read-only browsing).
+// Settings: version and update check, the tip link, how the app was made, and the experiments (mod.io read-only browsing).
 import { useEffect, useState } from "react";
 import { Key, Module, Pill, Switch } from "../ui/pocket";
-import { errorText, extras, settings, type AppUpdate } from "../lib/api";
+import { errorText, extras, openExternal, settings, type AppUpdate } from "../lib/api";
 import { toast } from "../ui/toast";
+
+/** The developer's tip page. The backend opens this exact address and nothing else on ko-fi.com. */
+const KOFI = "https://ko-fi.com/aanimal";
 
 export function About({ onGallery }: { onGallery?: () => void }) {
   const [u, setU] = useState<AppUpdate | null>(null);
@@ -13,6 +16,8 @@ export function About({ onGallery }: { onGallery?: () => void }) {
         <Key size="sm" icon="refresh" busy={busy} onClick={async () => { setBusy(true); try { setU(await extras.appUpdate()); } catch (e) { toast(errorText(e), true); } finally { setBusy(false); } }}>Check for updates</Key>
         {u && <Pill tone={u.newer ? "soon" : "ok"}>{u.message}</Pill>}
         {onGallery && <Key size="sm" variant="ghost" icon="gallery" onClick={onGallery} title="Every UI part in the current theme">Design gallery</Key>}
+        <Key size="sm" variant="ghost" icon="cup" onClick={() => openExternal(KOFI).catch((e) => toast(errorText(e), true))}
+          title="Leave the developer a tip. Opens ko-fi.com in your browser">Tip on Ko-fi</Key>
       </div>
       {u?.newer && u.url && <p className="dim" style={{ fontSize: ".86em", marginTop: ".4em" }}>Get it at <code>{u.url}</code></p>}
       {u?.notes && <div className="desc" style={{ marginTop: ".4em", maxHeight: "10em", overflow: "auto" }}>{u.notes}</div>}

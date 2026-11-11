@@ -45,6 +45,8 @@ Pockymod updates itself from GitHub. You can turn that off in Settings, Backgrou
 It's an alpha, so expect rough edges. Bug reports are welcome here or on GitHub.
 
 Source code (MIT license): https://github.com/imanimal/Pockymod
+
+Pockymod is free. If you want to leave a tip, I have a Ko-fi page: https://ko-fi.com/aanimal
 ```
 
 ## File description

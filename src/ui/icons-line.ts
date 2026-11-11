@@ -48,4 +48,5 @@ export const LINE_ICONS: Partial<Record<IconName, string>> = {
   user: `${circle(12, 8, 4)}M4.5 20.5c.9-3.7 3.8-6 7.5-6s6.6 2.3 7.5 6`,
   share: `${circle(17.5, 5.5, 2.5)}${circle(6.5, 12, 2.5)}${circle(17.5, 18.5, 2.5)}M8.7 10.8l6.6-4M8.7 13.2l6.6 4`,
   trash: "M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 10.5v6M14 10.5v6",
+  cup: "M4.5 9.5h11.5v5a5 5 0 0 1-5 5H9.5a5 5 0 0 1-5-5zM16 11h1.5a2.5 2.5 0 0 1 0 5H16M8 3.5v3M12 3.5v3",
 };
