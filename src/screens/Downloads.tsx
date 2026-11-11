@@ -27,7 +27,9 @@ const clock = (secs: number | null) => {
 export function Downloads({ snap }: { snap: QueueSnapshot | null }) {
   const s = snap?.summary;
   const items = snap?.items ?? [];
-  const current = items.find((i) => i.state.state === "downloading");
+  // several files can download at once: the bar is all of them together
+  let got = 0, total = 0;
+  for (const i of items) if (i.state.state === "downloading" && i.state.total) { got += i.state.received; total += i.state.total; }
   const waiting = items.find((i) => i.state.state === "needsClick");
   const act = (p: Promise<unknown>) => p.catch((e) => toast(errorText(e), true));
   const failed = items.filter((i) => i.state.state === "failed");
@@ -43,7 +45,7 @@ export function Downloads({ snap }: { snap: QueueSnapshot | null }) {
         <Lcd label="Needs your click" value={String(s?.needsClick ?? 0).padStart(2, "0")} tone={s?.waitingOnUser ? "hot" : "ok"}
           sub={s?.premium ? "Premium, no clicks" : s?.waitingOnUser ? "Waiting for you on Nexus" : "One per file on free accounts"} />
         <Lcd label="Time left" value={clock(s?.secondsLeft ?? null)} sub={s?.bytesPerSec ? `${bytesText(s.bytesPerSec)}/s · ${bytesText(s.bytesLeft)} to go` : s?.bytesLeft ? `${bytesText(s.bytesLeft)} to go` : "Nothing to download"}
-          bar={current && current.state.state === "downloading" && current.state.total ? current.state.received / current.state.total : undefined} />
+          bar={total ? got / total : undefined} />
       </div>
 
       {waiting && (

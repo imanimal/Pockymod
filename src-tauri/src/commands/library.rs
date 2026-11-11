@@ -153,8 +153,8 @@ pub async fn queue_show_page(app: AppHandle, state: State<'_, AppState>, id: u64
     runner::open_nexus(&app, &runner::file_page(item.mod_id, (!item.manual_only).then_some(item.file_id)))
 }
 
-/// The user picked a queued item: it goes next. A free account's page for it opens now (a download already running
-/// carries on, and the link caught there waits its turn); Premium fetches it once the current one is done.
+/// The user picked a queued item: it goes next. A free account's page for it opens now (downloads already running
+/// carry on); Premium fetches it as soon as a download slot is free.
 #[tauri::command]
 pub async fn queue_start(app: AppHandle, state: State<'_, AppState>, id: u64) -> Result<QueueSnapshot> {
     let click = {

@@ -1,7 +1,9 @@
 //! The download queue. Free accounts need one click on the Nexus site per file ("Mod Manager Download"), so the
-//! queue shows that cost up front, opens each file's page in the app, catches the nxm:// link and moves on by itself.
-//! Premium accounts get direct links, so the queue runs without stopping. The runner (in the app shell) does the I/O;
-//! this module is the state machine.
+//! queue shows that cost up front, opens each file's page, catches the nxm:// link and moves on by itself. Pages and
+//! downloads don't wait on each other: a caught link starts downloading at once and the next page opens straight
+//! away, so the user can click through every page while the files come down. Premium accounts get direct links, so
+//! the queue runs without stopping. Installs go one at a time. The runner (in the app shell) does the I/O; this
+//! module is the state machine.
 
 use crate::browse::{self, main_file};
 use crate::cyberpunk::frameworks;
@@ -82,12 +84,19 @@ pub enum Action {
     OpenPage(u64),
 }
 
+/// Downloads that run at once. A link caught from Nexus expires, so it should start soon after the click rather than
+/// wait for every file before it.
+pub const PARALLEL: usize = 4;
+
 #[derive(Debug, Default)]
 pub struct Queue {
     pub items: Vec<QueueItem>,
     pub premium: bool,
     next_id: u64,
+    /// All running downloads together, or the last such speed once they stop (for the time left).
     pub bytes_per_sec: Option<u64>,
+    /// Each running download's speed, by item.
+    speeds: std::collections::HashMap<u64, u64>,
 }
 
 impl Queue {
@@ -142,17 +151,44 @@ impl Queue {
         let bytes_left: u64 = open.iter().map(|i| match &i.state { ItemState::Downloading { received, .. } => i.size.saturating_sub(*received), _ => i.size }).sum();
         let running = open.iter().any(|i| i.is_busy());
         let failed = self.items.iter().filter(|i| matches!(i.state, ItemState::Failed { .. })).count();
-        let waiting_on_user = !running && (open.iter().any(|i| i.state == ItemState::NeedsClick) || (failed > 0 && open.is_empty()));
+        // a page waiting for its click waits on the user even while other files download
+        let waiting_on_user = open.iter().any(|i| i.state == ItemState::NeedsClick) || (failed > 0 && open.is_empty());
         let seconds_left = self.bytes_per_sec.filter(|b| *b > 0).map(|b| bytes_left / b);
         Summary { left: open.len(), needs_click, bytes_left, running, waiting_on_user, failed, premium: self.premium, bytes_per_sec: self.bytes_per_sec, seconds_left }
     }
 
-    /// The next step, one at a time and in order (dependencies were queued before the mods needing them).
+    /// A running download's speed. The queue's speed is all of them together.
+    pub fn set_speed(&mut self, id: u64, bytes_per_sec: u64) {
+        self.speeds.insert(id, bytes_per_sec);
+        self.bytes_per_sec = Some(self.speeds.values().sum());
+    }
+    /// A download stopped. The last speed stays for the time left until another one starts.
+    pub fn end_speed(&mut self, id: u64) { self.speeds.remove(&id); }
+
+    /// The next step, or None when there is nothing to start now. Downloads and pages are separate: up to
+    /// [`PARALLEL`] files download while one page at a time waits for its click, in queue order (dependencies were
+    /// queued before the mods needing them). Call it again after starting each step.
     pub fn next_action(&self) -> Option<Action> {
-        if self.items.iter().any(|i| i.is_busy()) { return None; }
-        if let Some(i) = self.items.iter().find(|i| i.is_open() && i.nxm.is_some()) { return Some(Action::DownloadWith(i.id)); }
-        let next = self.items.iter().find(|i| i.is_open() && matches!(i.state, ItemState::Waiting | ItemState::NeedsClick))?;
-        if next.manual_only || !self.premium { Some(Action::OpenPage(next.id)) } else { Some(Action::FetchLink(next.id)) }
+        if self.items.iter().filter(|i| i.is_busy()).count() < PARALLEL {
+            if let Some(i) = self.items.iter().find(|i| i.is_open() && !i.is_busy() && i.nxm.is_some()) { return Some(Action::DownloadWith(i.id)); }
+            if self.premium {
+                let fetch = self.items.iter().find(|i| !i.manual_only && matches!(i.state, ItemState::Waiting | ItemState::NeedsClick));
+                if let Some(i) = fetch { return Some(Action::FetchLink(i.id)); }
+            }
+        }
+        if self.items.iter().any(|i| i.state == ItemState::NeedsClick) { return None; }
+        self.items.iter().find(|i| i.state == ItemState::Waiting && i.nxm.is_none() && (i.manual_only || !self.premium)).map(|i| Action::OpenPage(i.id))
+    }
+
+    /// A caught link that expired before its download could start is dropped, and its file waits for a click again
+    /// (its page opens in turn) rather than failing.
+    pub fn drop_expired_links(&mut self, now: i64) {
+        for i in self.items.iter_mut().filter(|i| i.is_open() && !i.is_busy()) {
+            if i.nxm.as_ref().is_some_and(|l| l.expired(now)) {
+                i.nxm = None;
+                i.state = ItemState::Waiting;
+            }
+        }
     }
 
     /// A caught nxm:// link: match it to the queued file, or queue it (the user clicked something else on Nexus).
@@ -274,14 +310,55 @@ mod tests {
         q.set(a, ItemState::NeedsClick);
         assert!(q.summary().waiting_on_user);
 
+        assert_eq!(q.next_action(), None, "one page at a time");
+
         q.accept_nxm(link(1, 10), |_| unreachable!());
         assert_eq!(q.next_action(), Some(Action::DownloadWith(a)));
         q.set(a, ItemState::Downloading { received: 400, total: Some(1000) });
-        assert_eq!(q.next_action(), None, "one at a time");
+        assert_eq!(q.next_action(), Some(Action::OpenPage(b)), "the next page doesn't wait for the download");
         assert_eq!(q.summary().bytes_left, 1600);
+        q.set(b, ItemState::NeedsClick);
+        assert_eq!(q.next_action(), None);
+        assert!(q.summary().waiting_on_user && q.summary().running);
         q.set(a, ItemState::Done { install_id: Some(1), note: None });
-        assert_eq!(q.next_action(), Some(Action::OpenPage(b)));
         assert_eq!(q.summary().needs_click, 1);
+    }
+
+    #[test]
+    fn caught_links_download_side_by_side_up_to_the_limit() {
+        let mut q = Queue::default();
+        let ids: Vec<u64> = (1..=PARALLEL as u32 + 1).map(|m| q.add(item(m, m * 10, "x.zip"))).collect();
+        for m in 1..=PARALLEL as u32 + 1 { q.accept_nxm(link(m, m * 10), |_| unreachable!()); }
+        for id in &ids[..PARALLEL] {
+            assert_eq!(q.next_action(), Some(Action::DownloadWith(*id)));
+            q.set(*id, ItemState::Downloading { received: 0, total: None });
+        }
+        assert_eq!(q.next_action(), None, "the last link waits for a free slot");
+        q.set(ids[0], ItemState::Done { install_id: None, note: None });
+        assert_eq!(q.next_action(), Some(Action::DownloadWith(ids[PARALLEL])));
+    }
+
+    #[test]
+    fn an_expired_link_asks_for_its_click_again() {
+        let mut q = Queue::default();
+        let a = q.add(item(1, 10, "a.zip"));
+        q.accept_nxm(NxmLink::parse("nxm://cyberpunk2077/mods/1/files/10?key=k&expires=100").unwrap(), |_| unreachable!());
+        q.drop_expired_links(50);
+        assert_eq!(q.next_action(), Some(Action::DownloadWith(a)), "still good");
+        q.drop_expired_links(200);
+        assert!(q.get(a).unwrap().nxm.is_none());
+        assert_eq!(q.next_action(), Some(Action::OpenPage(a)));
+    }
+
+    #[test]
+    fn speeds_add_up() {
+        let mut q = Queue::default();
+        q.set_speed(1, 100);
+        q.set_speed(2, 300);
+        assert_eq!(q.bytes_per_sec, Some(400));
+        q.end_speed(1);
+        q.set_speed(2, 200);
+        assert_eq!(q.bytes_per_sec, Some(200));
     }
 
     #[test]
@@ -291,8 +368,10 @@ mod tests {
         let m = q.add(item(2, 20, "Setup.exe"));
         assert_eq!(q.summary().needs_click, 1);
         assert_eq!(q.next_action(), Some(Action::FetchLink(a)));
-        q.set(a, ItemState::Done { install_id: None, note: None });
-        assert_eq!(q.next_action(), Some(Action::OpenPage(m)));
+        q.set(a, ItemState::Downloading { received: 0, total: None });
+        assert_eq!(q.next_action(), Some(Action::OpenPage(m)), "a manual file's page doesn't hold up the downloads");
+        q.set(m, ItemState::NeedsClick);
+        assert_eq!(q.next_action(), None);
     }
 
     #[test]

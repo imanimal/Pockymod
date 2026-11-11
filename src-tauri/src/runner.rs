@@ -2,8 +2,10 @@
 //!
 //! Free accounts: the file's Nexus page opens where the user wants pages (browser.rs): in their own browser, whose
 //! "Mod Manager Download" link comes back through the registered nxm:// handler and the single-instance hook, or in
-//! the app's browser pane, whose navigation to the link is caught (it never reaches the OS). Then the queue goes on.
+//! the app's browser pane, whose navigation to the link is caught (it never reaches the OS). The caught link starts
+//! downloading in the background and the next file's page opens at once.
 //! Premium accounts: links are fetched directly and nothing waits on the user.
+//! Several files download at a time (queue::PARALLEL); installs go one at a time.
 
 use crate::state::{AppState, Paths};
 use pocket_core::install::{self, InstallOutcome, InstallRequest};
@@ -88,7 +90,8 @@ pub async fn handle_nxm(app: &AppHandle, raw: &str) {
     st.pump.notify_one();
 }
 
-/// Start the runner. It sleeps until woken, then works through the queue one item at a time.
+/// Start the runner. It sleeps until woken, then starts whatever the queue can start now: the next page to click,
+/// and downloads, each in a task of its own that wakes the runner again when it ends.
 pub fn start(app: AppHandle) {
     {
         let st = app.state::<AppState>();
@@ -104,50 +107,60 @@ pub fn start(app: AppHandle) {
         loop {
             pump.notified().await;
             loop {
-                let action = app.state::<AppState>().queue.lock().unwrap().next_action();
+                let action = {
+                    let st = app.state::<AppState>();
+                    let mut q = st.queue.lock().unwrap();
+                    q.drop_expired_links(pocket_core::db::now());
+                    q.next_action()
+                };
                 let Some(action) = action else { break };
-                if !step(&app, action).await { break; }
+                step(&app, action);
             }
             emit(&app);
         }
     });
 }
 
-/// One step. Returns false when the queue now waits on the user.
-async fn step(app: &AppHandle, action: Action) -> bool {
+/// Start one step. A page opens now; a download runs on in the background.
+fn step(app: &AppHandle, action: Action) {
     let st = app.state::<AppState>();
     let id = match &action { Action::FetchLink(i) | Action::DownloadWith(i) | Action::OpenPage(i) => *i };
-    let Some(item) = st.queue.lock().unwrap().get(id).cloned() else { return true };
+    let Some(item) = st.queue.lock().unwrap().get(id).cloned() else { return };
     match action {
         Action::OpenPage(_) => {
-            if item.state != ItemState::NeedsClick {
-                st.queue.lock().unwrap().set(id, ItemState::NeedsClick);
-                open_click_page(app, &file_page(item.mod_id, (!item.manual_only).then_some(item.file_id)));
-                emit(app);
-            }
-            false
+            st.queue.lock().unwrap().set(id, ItemState::NeedsClick);
+            open_click_page(app, &file_page(item.mod_id, (!item.manual_only).then_some(item.file_id)));
+            emit(app);
         }
         Action::FetchLink(_) | Action::DownloadWith(_) => {
-            let result = fetch_and_install(app, &item).await;
-            st.cancel.lock().unwrap().remove(&id);
-            let mut q = st.queue.lock().unwrap();
-            match result {
-                Ok(state) => q.set(id, state),
-                Err(Error::NeedsPremium) => {
-                    // the account is not Premium after all: fall back to clicks
-                    q.premium = false;
-                    q.set(id, ItemState::Waiting);
-                }
-                Err(e) => {
-                    // a refused or expired link is useless; one that broke mid-download still works for a retry
-                    let link_bad = matches!(e, Error::Http { .. }) || e.to_string().contains("expired");
-                    if let Some(i) = q.get_mut(id) { if link_bad { i.nxm = None; } }
-                    q.set(id, ItemState::Failed { message: e.to_string() });
-                }
-            }
-            drop(q);
+            // busy from here on, so the queue doesn't hand it out twice
+            st.queue.lock().unwrap().set(id, ItemState::Downloading { received: 0, total: Some(item.size) });
             emit(app);
-            true
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let result = fetch_and_install(&app, &item).await;
+                let st = app.state::<AppState>();
+                st.cancel.lock().unwrap().remove(&id);
+                let mut q = st.queue.lock().unwrap();
+                q.end_speed(id);
+                match result {
+                    Ok(state) => q.set(id, state),
+                    Err(Error::NeedsPremium) => {
+                        // the account is not Premium after all: fall back to clicks
+                        q.premium = false;
+                        q.set(id, ItemState::Waiting);
+                    }
+                    Err(e) => {
+                        // a refused or expired link is useless; one that broke mid-download still works for a retry
+                        let link_bad = matches!(e, Error::Http { .. }) || e.to_string().contains("expired");
+                        if let Some(i) = q.get_mut(id) { if link_bad { i.nxm = None; } }
+                        q.set(id, ItemState::Failed { message: e.to_string() });
+                    }
+                }
+                drop(q);
+                emit(&app);
+                st.pump.notify_one();
+            });
         }
     }
 }
@@ -185,6 +198,7 @@ async fn fetch_and_install(app: &AppHandle, item: &QueueItem) -> pocket_core::Re
     // a requirement is met by any copy of the mod the user has (turned on if it is off); a collection asks for this
     // file, so only a copy of the same file counts
     if for_another && !item.from_collection && crate::commands::library::present_ids(&st.db).await?.contains(&item.mod_id) {
+        let _installing = st.installing.lock().await;
         let off: Option<i64> = {
             let d = st.db.lock().unwrap();
             let active = install::active_profile(&d)?;
@@ -209,8 +223,6 @@ async fn fetch_and_install(app: &AppHandle, item: &QueueItem) -> pocket_core::Re
         }
         return Ok(ItemState::Done { install_id: None, note: Some(format!("You already have {}", item.mod_name)) });
     }
-    st.queue.lock().unwrap().set(item.id, ItemState::Downloading { received: 0, total: Some(item.size) });
-    emit(app);
 
     // a background prefetch is getting this very file: wait for it rather than write the same file twice
     while st.fetching.lock().unwrap().contains(&(item.mod_id, item.file_id)) { tokio::time::sleep(std::time::Duration::from_millis(500)).await; }
@@ -233,7 +245,7 @@ async fn fetch_and_install(app: &AppHandle, item: &QueueItem) -> pocket_core::Re
                     let s = app2.state::<AppState>();
                     let mut q = s.queue.lock().unwrap();
                     let secs = started.elapsed().as_secs_f64().max(0.001);
-                    q.bytes_per_sec = Some((rec as f64 / secs) as u64);
+                    q.set_speed(id, (rec as f64 / secs) as u64);
                     q.set(id, ItemState::Downloading { received: rec, total });
                     drop(q);
                     emit(&app2);
@@ -245,7 +257,9 @@ async fn fetch_and_install(app: &AppHandle, item: &QueueItem) -> pocket_core::Re
         }
     };
 
-    // stopped while the archive was already here or being checked
+    // downloads run side by side, installs one at a time: this one waits for any install still going
+    let _installing = st.installing.lock().await;
+    // stopped while the archive was already here, being checked, or waiting to install
     if st.cancel.lock().unwrap().remove(&item.id) { return Err(Error::Invalid(pocket_core::download::CANCELLED.into())); }
     // the same, zipped (as the Nexus and GameBanana pages offer it): the download is no use, so it goes
     let a = archive.clone();

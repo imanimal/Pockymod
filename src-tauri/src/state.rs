@@ -29,6 +29,8 @@ pub struct AppState {
     pub moving: std::sync::atomic::AtomicBool,
     /// Files (mod, file) a background prefetch is downloading, so the queue never writes the same file at once.
     pub fetching: Mutex<std::collections::HashSet<(u32, u32)>>,
+    /// Held by the queue while it installs: downloads run side by side, installs one at a time.
+    pub installing: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -51,7 +53,7 @@ impl AppState {
         Ok(AppState {
             nexus: Arc::new(nexus), keys, sign_in, sign_in_cancel: Mutex::new(None), user: RwLock::new(None), db: Arc::new(Mutex::new(db)),
             queue: Arc::new(Mutex::new(Queue::default())), pump: Arc::new(Notify::new()), cancel: Arc::new(Mutex::new(Default::default())),
-            moving: Default::default(), fetching: Default::default(),
+            moving: Default::default(), fetching: Default::default(), installing: Default::default(),
         })
     }
 }

@@ -34,13 +34,14 @@ function snapshot(): QueueSnapshot {
   const running = open.some((i) => i.state.state === "downloading" || i.state.state === "installing");
   return { items: q.map((i) => ({ ...i })), summary: {
     left: open.length, needsClick: open.filter((i) => i.state.state === "waiting" || i.state.state === "needsClick").length,
-    bytesLeft: open.reduce((a, i) => a + i.size, 0), running, waitingOnUser: !running && open.some((i) => i.state.state === "needsClick"),
+    bytesLeft: open.reduce((a, i) => a + i.size, 0), running, waitingOnUser: open.some((i) => i.state.state === "needsClick"),
     failed: q.filter((i) => i.state.state === "failed").length, premium: false, bytesPerSec: running ? 4_200_000 : null,
     secondsLeft: running ? Math.round(open.reduce((a, i) => a + i.size, 0) / 4_200_000) : null } };
 }
 function pump() {
   demoEmit("queue", snapshot());
-  if (q.some((i) => ["downloading", "installing", "needsClick"].includes(i.state.state))) return;
+  // one page at a time; the next one opens while earlier files download
+  if (q.some((i) => i.state.state === "needsClick")) return;
   const next = q.find((i) => i.state.state === "waiting");
   if (!next) return;
   next.state = { state: "needsClick" };
