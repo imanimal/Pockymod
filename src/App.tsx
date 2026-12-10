@@ -131,6 +131,8 @@ export function App() {
     // a new version is downloaded: one quiet line, never a dialog
     offs.push(held(backgroundApi.onUpdate((u) => { if (u.ready) toast(`Pockymod ${u.version} installs when you close the window`, false, { label: "Restart now", run: () => { void backgroundApi.installUpdate().catch((e) => toast(errorText(e), true)); } }); })));
     nexus.status().then((s) => setPremium(!!s.user?.isPremium)).catch(() => {});
+    // and Premium follows the account from then on: lost with the sign-in, or when Nexus stops confirming it
+    offs.push(held(nexus.onAccount((a) => setPremium(!!a.user?.isPremium))));
     // the account went Premium (ui/Premium.tsx): installs stop counting clicks
     const upgraded = () => setPremium(true);
     window.addEventListener("pm-premium", upgraded);

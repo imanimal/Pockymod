@@ -23,24 +23,24 @@ export async function endorseAll(list: EndorseCandidate[]) {
 /** The mods not endorsed yet, kept current. */
 export function useCandidates() {
   const [list, setList] = useState<EndorseCandidate[] | null>(null);
-  const [hasKey, setHasKey] = useState(false);
-  const load = useCallback(() => { endorse.status().then((s) => { setList(s.candidates); setHasKey(s.hasKey); }).catch(() => setList([])); }, []);
+  const [signedIn, setSignedIn] = useState(false);
+  const load = useCallback(() => { endorse.status().then((s) => { setList(s.candidates); setSignedIn(s.signedIn); }).catch(() => setList([])); }, []);
   useEffect(() => {
     load();
     window.addEventListener("pm-endorsed", load);
     const off = held(library.onChanged(load));
     return () => { window.removeEventListener("pm-endorsed", load); off(); };
   }, [load]);
-  return { list: list ?? [], hasKey, ready: list !== null, reload: load };
+  return { list: list ?? [], signedIn, ready: list !== null, reload: load };
 }
 
 /** Library's strip. */
 export function EndorseStrip() {
-  const { list, hasKey, ready } = useCandidates();
+  const { list, signedIn, ready } = useCandidates();
   const [picking, setPicking] = useState(false);
   const [busy, run] = useBusy();
   const [snoozed, setSnoozed] = useState(() => read(SNOOZE) > Date.now());
-  if (!ready || !hasKey || list.length === 0 || snoozed) return picking ? <Pick list={list} onClose={() => setPicking(false)} /> : null;
+  if (!ready || !signedIn || list.length === 0 || snoozed) return picking ? <Pick list={list} onClose={() => setPicking(false)} /> : null;
   return (
     <div className="endorse-strip" role="note">
       <span className="endorse-star" aria-hidden="true">★</span>
@@ -87,7 +87,7 @@ export function useAfterPlayNudge() {
       if (!played || Date.now() - played < 20 * 60_000 || Date.now() - read(ASKED) < 7 * 86400_000 || read(SNOOZE) > Date.now()) return;
       write(PLAYED, 0);
       endorse.status().then((s) => {
-        if (!s.hasKey || s.candidates.length === 0) return;
+        if (!s.signedIn || s.candidates.length === 0) return;
         write(ASKED, Date.now());
         toast(s.candidates.length === 1 ? "Endorse the mod you played with?" : `Endorse the ${s.candidates.length} mods you played with?`, false, { label: "Endorse all", run: () => void endorseAll(s.candidates) });
       }).catch(() => {});

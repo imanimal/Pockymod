@@ -1,5 +1,8 @@
 # Milestone 2: Nexus connection
 
+> Out of date. The API key flow described below was removed, and the app only connects through Sign in with Nexus.
+> See [../nexus/compliance.md](../nexus/compliance.md) for what it does now.
+
 ## Summary
 
 - `pocket-core::nexus::NexusClient`: one HTTP client for v2 GraphQL and v1 REST. Every request sends `Application-Name: Pocket Mods`, `Application-Version` and a `PocketMods/<version>` user agent; keyed requests add `APIKEY`.

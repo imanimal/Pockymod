@@ -1,7 +1,7 @@
-//! Account commands: signing in with Nexus, or a personal API key.
+//! Account commands: signing in with Nexus, and signing out. The rules for who is signed in and what they are
+//! entitled to are in `account.rs`. There is no other way in (no API key).
+use crate::account;
 use crate::state::AppState;
-use pocket_core::credentials::Secret;
-use pocket_core::nexus::client::Auth;
 use pocket_core::nexus::oauth;
 use pocket_core::nexus::ratelimit::RateDisplay;
 use pocket_core::nexus::rest::NexusUser;
@@ -12,76 +12,81 @@ use tauri::State;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NexusStatus {
-    pub has_key: bool,
+    pub signed_in: bool,
+    /// The account as Nexus last reported it. None until Nexus has answered, and after an ask that didn't go through.
     pub user: Option<NexusUser>,
     pub rate_limit: RateDisplay,
-    /// "nexus" for a sign-in, "key" for a pasted key.
-    pub signed_in_with: Option<&'static str>,
-    /// A personal key is in Credential Manager (the creator tools' Upload API needs one, signed in or not).
-    pub key_saved: bool,
     /// Nexus has issued the app's client ID, so Sign in with Nexus works.
     pub sign_in_available: bool,
+    /// Why the account couldn't be checked just now, when it couldn't.
+    pub account_error: Option<String>,
 }
 
-/// Keep the account and its Premium state. Going Premium starts the files that were waiting for a click.
-async fn set_user(app: &tauri::AppHandle, state: &State<'_, AppState>, u: NexusUser) {
-    let upgraded = { let mut q = state.queue.lock().unwrap(); let was = q.premium; q.premium = u.is_premium; u.is_premium && !was };
-    *state.user.write().await = Some(u);
-    if upgraded { crate::runner::emit(app); state.pump.notify_one(); }
+fn status(state: &AppState, account_error: Option<String>) -> NexusStatus {
+    NexusStatus { signed_in: state.nexus.signed_in(), user: account::user(state), rate_limit: state.nexus.rate_limit(),
+        sign_in_available: state.nexus.oauth().is_some(), account_error }
+}
+
+/// The refresh token the client holds now goes to Credential Manager, or the entry is removed when it holds none.
+fn save_sign_in(state: &AppState) -> Result<()> {
+    match state.nexus.sign_in().and_then(|t| t.refresh) { Some(r) => state.sign_in.set(&r), None => state.sign_in.clear() }
+}
+
+/// Tell Nexus a refresh token is done with, without waiting for the answer.
+fn revoke(state: &AppState, token: pocket_core::credentials::Secret) {
+    let nexus = state.nexus.clone();
+    tauri::async_runtime::spawn(async move { if let Some(o) = nexus.oauth() { o.revoke(&token).await } });
 }
 
 #[tauri::command]
 pub async fn nexus_status(app: tauri::AppHandle, state: State<'_, AppState>, refresh: Option<bool>) -> Result<NexusStatus> {
-    let has_key = state.nexus.has_key();
-    if has_key && (refresh.unwrap_or(false) || state.user.read().await.is_none()) {
-        // validate once per session; a bad key shows as no user, the error goes to the caller
-        match state.nexus.validate().await {
-            Ok(u) => set_user(&app, &state, u).await,
-            Err(Error::SignedOut) => { *state.user.write().await = None; return Err(Error::SignedOut); }
-            Err(e @ (Error::BadKey | Error::Throttled { .. })) => return Err(e),
-            Err(_) => {}
-        }
+    let mut account_error = None;
+    // asked when there is no answer yet, and when the caller wants a fresh one
+    if state.nexus.signed_in() && (refresh.unwrap_or(false) || account::user(&state).is_none()) {
+        account_error = account::check(&app, &state).await.map(|e| e.to_string());
     }
-    let signed_in_with = match state.nexus.auth() { Some(Auth::SignIn(_)) => Some("nexus"), Some(Auth::Key(_)) => Some("key"), None => None };
-    Ok(NexusStatus { has_key: state.nexus.has_key(), user: state.user.read().await.clone(), rate_limit: state.nexus.rate_limit(),
-        signed_in_with, key_saved: state.keys.get().ok().flatten().is_some(), sign_in_available: oauth::client_id().is_some() })
+    Ok(status(&state, account_error))
 }
 
 /// Sign in with Nexus: Nexus's approval page opens in the browser, and the app waits for the browser to come back.
-/// The refresh token goes to Windows Credential Manager. A pasted key stays saved for the creator tools.
+/// The refresh token goes to Windows Credential Manager once Nexus has confirmed the account, or once it is clear
+/// that Nexus just can't be asked right now.
 #[tauri::command]
 pub async fn nexus_sign_in(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<NexusStatus> {
-    let client_id = oauth::client_id().ok_or_else(|| Error::Invalid("Signing in with Nexus isn't available yet. Paste an API key instead".into()))?;
+    let oauth = state.nexus.oauth().ok_or_else(|| Error::Invalid("Signing in with Nexus isn't available in this build yet".into()))?;
     let (tx, cancelled) = tokio::sync::oneshot::channel();
     // a second click starts over; the first attempt lets go of the port first
     let earlier = state.sign_in_cancel.lock().unwrap().replace(tx);
     if let Some(old) = earlier { let _ = old.send(()); tokio::time::sleep(std::time::Duration::from_millis(200)).await; }
     let pkce = oauth::Pkce::new()?;
     let st = oauth::new_state()?;
-    let cb = oauth::Callback::bind(oauth::callback_port()).await?;
-    let redirect = oauth::redirect_uri(cb.port);
-    crate::commands::extensions::open_in_browser(&oauth::authorize_url(&client_id, &redirect, &st, &pkce.challenge))?;
+    let cb = oauth::Callback::listen().await?;
+    crate::commands::extensions::open_in_browser(&oauth.authorize_url(&st, &pkce.challenge))?;
     let code = tokio::select! {
         r = tokio::time::timeout(oauth::GIVE_UP, cb.code(&st)) => r.map_err(|_| Error::Invalid("No answer from Nexus. Try signing in again".into()))??,
         _ = cancelled => return Err(Error::Cancelled),
     };
-    let tokens = oauth::exchange(state.nexus.http(), oauth::TOKEN_URL, &client_id, &code, &pkce.verifier, &redirect).await?;
-    match &tokens.refresh { Some(r) => state.sign_in.set(r)?, None => state.sign_in.clear()? }
-    let previous = state.nexus.auth();
-    state.nexus.set_auth(Some(Auth::SignIn(tokens.clone())));
-    // the account as the API reports it, else as the token names it
-    let user = match state.nexus.validate().await {
-        Ok(u) => Some(u),
-        Err(e @ (Error::SignedOut | Error::Throttled { .. })) => {
-            state.nexus.set_auth(previous);
-            let _ = state.sign_in.clear();
-            return Err(e);
+    let tokens = oauth.exchange(&code, &pkce.verifier).await?;
+    let _one = state.account_check.lock().await;
+    let previous = state.nexus.sign_in();
+    state.nexus.set_sign_in(Some(tokens.clone()));
+    // a new sign-in may be another account: nobody is signed in, and nothing is Premium, until Nexus says who it is
+    account::forget(&app, &state);
+    let account_error = match account::ask(&state).await {
+        Ok(u) => { account::set(&app, &state, u); None }
+        // Nexus issued the tokens but can't be asked about the account right now: keep the sign-in, assume nothing
+        Err(e) if e.is_temporary() => Some(e.to_string()),
+        Err(e) => {
+            // Nexus won't confirm the new sign-in: drop it, and go back to the one before, if there was one
+            if let Some(r) = tokens.refresh { revoke(&state, r); }
+            state.nexus.set_sign_in(previous);
+            let _ = save_sign_in(&state);
+            return Err(match e { Error::SignedOut => Error::Invalid("Nexus didn't accept the new sign-in. Try signing in again".into()), e => e });
         }
-        Err(_) => oauth::user_from_token(&tokens.access),
     };
-    match user { Some(u) => set_user(&app, &state, u).await, None => *state.user.write().await = None }
+    save_sign_in(&state)?;
     if let Some(w) = tauri::Manager::get_webview_window(&app, "main") { let _ = w.unminimize(); let _ = w.set_focus(); }
-    nexus_status(app, state, None).await
+    Ok(status(&state, account_error))
 }
 
 /// Stop waiting for the browser.
@@ -90,46 +95,14 @@ pub fn nexus_sign_in_cancel(state: State<'_, AppState>) {
     if let Some(tx) = state.sign_in_cancel.lock().unwrap().take() { let _ = tx.send(()); }
 }
 
-/// Check the key with Nexus, then store it in Windows Credential Manager. A key Nexus rejects is not stored.
-/// While signed in with Nexus the sign-in stays in use, and the key is kept for the creator tools.
+/// Sign out: the refresh token leaves Credential Manager and Nexus is told to revoke it.
 #[tauri::command]
-pub async fn nexus_set_key(app: tauri::AppHandle, state: State<'_, AppState>, key: String) -> Result<NexusStatus> {
-    let key = key.trim().to_owned();
-    if key.len() < 16 || key.chars().any(char::is_whitespace) { return Err(Error::Invalid("That isn't a Nexus API key".into())); }
-    let previous = state.nexus.auth();
-    state.nexus.set_key(Some(Secret::new(key.clone())));
-    match state.nexus.validate().await {
-        Ok(user) => {
-            state.keys.set(&Secret::new(key))?;
-            match previous {
-                Some(signed_in @ Auth::SignIn(_)) => state.nexus.set_auth(Some(signed_in)),
-                _ => {
-                    state.queue.lock().unwrap().premium = user.is_premium;
-                    *state.user.write().await = Some(user);
-                }
-            }
-            nexus_status(app, state, None).await
-        }
-        Err(e) => {
-            state.nexus.set_auth(previous);
-            Err(e)
-        }
-    }
-}
-
-/// Sign out: forget the sign-in and the key.
-#[tauri::command]
-pub async fn nexus_clear_key(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<NexusStatus> {
-    if let (Some(Auth::SignIn(t)), Some(id)) = (state.nexus.auth(), oauth::client_id()) {
-        let http = state.nexus.http().clone();
-        if let Some(r) = t.refresh { tauri::async_runtime::spawn(async move { oauth::revoke(&http, &id, &r).await }); }
-    }
+pub async fn nexus_sign_out(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<NexusStatus> {
     state.sign_in.clear()?;
-    state.keys.clear()?;
-    state.nexus.set_auth(None);
-    *state.user.write().await = None;
-    state.queue.lock().unwrap().premium = false;
-    nexus_status(app, state, None).await
+    if let Some(r) = state.nexus.sign_in().and_then(|t| t.refresh) { revoke(&state, r); }
+    account::end_sign_in(&state);
+    account::forget(&app, &state);
+    Ok(status(&state, None))
 }
 
 #[tauri::command]
@@ -138,7 +111,7 @@ pub fn rate_limit(state: State<'_, AppState>) -> RateDisplay { state.nexus.rate_
 /// Endorse a mod (or take the endorsement back). Nexus only accepts it from accounts that downloaded the mod.
 #[tauri::command]
 pub async fn mod_endorse(state: State<'_, AppState>, mod_id: u32, version: String, on: bool) -> Result<()> {
-    if !state.nexus.has_key() { return Err(Error::NoKey); }
+    if !state.nexus.signed_in() { return Err(Error::NotSignedIn); }
     let r = if on { state.nexus.endorse(mod_id, &version).await } else { state.nexus.abstain(mod_id, &version).await };
     r.map(|_| ()).map_err(|e| match e {
         Error::Http { status: 403, .. } => Error::Invalid("Download the mod first, then wait a few minutes to endorse".into()),
@@ -149,14 +122,14 @@ pub async fn mod_endorse(state: State<'_, AppState>, mod_id: u32, version: Strin
 /// Track a mod on Nexus (its updates show in your Nexus feed), or stop tracking it.
 #[tauri::command]
 pub async fn mod_track(state: State<'_, AppState>, mod_id: u32, on: bool) -> Result<()> {
-    if !state.nexus.has_key() { return Err(Error::NoKey); }
+    if !state.nexus.signed_in() { return Err(Error::NotSignedIn); }
     if on { state.nexus.track(mod_id).await.map(|_| ()) } else { state.nexus.untrack(mod_id).await.map(|_| ()) }
 }
 
 // ── endorsing, made easy ──
 // The mods you have that you have not endorsed (nor said "not for me" to), so Library can offer Endorse all.
 // Endorsed and declined mods are remembered locally ("endorse.done", "endorse.no"), and Nexus's own list is read
-// when there is a key (cached a day).
+// when signed in (cached a day).
 
 fn ids(state: &State<'_, AppState>, key: &str) -> std::collections::BTreeSet<u32> {
     state.db.lock().unwrap().setting(key).ok().flatten().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
@@ -170,14 +143,14 @@ fn put_ids(state: &State<'_, AppState>, key: &str, v: &std::collections::BTreeSe
 pub struct EndorseCandidate { pub mod_id: u32, pub name: String, pub version: String }
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EndorseStatus { pub candidates: Vec<EndorseCandidate>, pub endorsed: Vec<u32>, pub has_key: bool }
+pub struct EndorseStatus { pub candidates: Vec<EndorseCandidate>, pub endorsed: Vec<u32>, pub signed_in: bool }
 
 #[tauri::command]
 pub async fn endorse_status(state: State<'_, AppState>) -> Result<EndorseStatus> {
     let mut done = ids(&state, "endorse.done");
     let no = ids(&state, "endorse.no");
-    let has_key = state.nexus.has_key();
-    if has_key {
+    let signed_in = state.nexus.signed_in();
+    if signed_in {
         let now = pocket_core::db::now();
         let fresh = state.db.lock().unwrap().cache_get("endorse.remote", 86400, now).ok().flatten();
         let list: Option<Vec<pocket_core::nexus::rest::Endorsement>> = match fresh {
@@ -198,13 +171,13 @@ pub async fn endorse_status(state: State<'_, AppState>) -> Result<EndorseStatus>
     let candidates = rows.into_iter()
         .filter(|r| r.mod_id < 900_000_000 && !done.contains(&r.mod_id) && !no.contains(&r.mod_id) && r.installed_at < day_ago && seen.insert(r.mod_id))
         .map(|r| EndorseCandidate { mod_id: r.mod_id, name: r.name, version: r.version }).collect();
-    Ok(EndorseStatus { candidates, endorsed: done.into_iter().collect(), has_key })
+    Ok(EndorseStatus { candidates, endorsed: done.into_iter().collect(), signed_in })
 }
 
 /// Endorse several mods. Returns how many Nexus took and the first refusal, if any.
 #[tauri::command]
 pub async fn endorse_many(state: State<'_, AppState>, mods: Vec<(u32, String)>) -> Result<(usize, Option<String>)> {
-    if !state.nexus.has_key() { return Err(Error::NoKey); }
+    if !state.nexus.signed_in() { return Err(Error::NotSignedIn); }
     let mut done = ids(&state, "endorse.done");
     let (mut ok, mut first) = (0, None);
     for (id, version) in mods {

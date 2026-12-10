@@ -8,9 +8,7 @@ pub enum Error {
     #[error("Nexus is limiting requests. Try again after {until}")]
     Throttled { until: String },
     #[error("Not signed in to Nexus. Sign in from Settings")]
-    NoKey,
-    #[error("Nexus rejected the API key")]
-    BadKey,
+    NotSignedIn,
     #[error("Your Nexus sign-in has run out. Sign in again from Settings")]
     SignedOut,
     #[error("Cancelled")]
@@ -43,8 +41,7 @@ impl Error {
     pub fn kind(&self) -> &'static str {
         match self {
             Error::Throttled { .. } => "throttled",
-            Error::NoKey => "no_key",
-            Error::BadKey => "bad_key",
+            Error::NotSignedIn => "not_signed_in",
             Error::SignedOut => "signed_out",
             Error::Cancelled => "cancelled",
             Error::NeedsPremium => "needs_premium",
@@ -58,6 +55,16 @@ impl Error {
             Error::Archive(_) => "archive",
             Error::Invalid(_) => "invalid",
             Error::Conflict(_) => "conflict",
+        }
+    }
+
+    /// Nexus couldn't be asked just now: offline, a timeout, throttled, or a server error. It says nothing about the
+    /// account, so a sign-in is neither ended nor trusted further because of it.
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            Error::Network(_) | Error::Throttled { .. } => true,
+            Error::Http { status, .. } => matches!(status, 408 | 425 | 429 | 500..=599),
+            _ => false,
         }
     }
 }

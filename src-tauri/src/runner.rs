@@ -141,25 +141,27 @@ fn step(app: &AppHandle, action: Action) {
                 let result = fetch_and_install(&app, &item).await;
                 let st = app.state::<AppState>();
                 st.cancel.lock().unwrap().remove(&id);
-                let mut q = st.queue.lock().unwrap();
-                q.end_speed(id);
-                match result {
-                    Ok(state) => q.set(id, state),
-                    Err(Error::NeedsPremium) => {
-                        // the account is not Premium after all: fall back to clicks
-                        q.premium = false;
-                        q.set(id, ItemState::Waiting);
-                    }
-                    Err(e) => {
-                        // a refused or expired link is useless; one that broke mid-download still works for a retry
-                        let link_bad = matches!(e, Error::Http { .. }) || e.to_string().contains("expired");
-                        if let Some(i) = q.get_mut(id) { if link_bad { i.nxm = None; } }
-                        q.set(id, ItemState::Failed { message: e.to_string() });
+                // Nexus refused a direct link: the account isn't Premium (any more), and the files fall back to clicks
+                if matches!(result, Err(Error::NeedsPremium)) { crate::account::not_premium(&app, &st); }
+                // another 403 says nothing by itself, so Nexus is asked about the account again
+                let ask_again = matches!(result, Err(Error::Http { status: 403, .. }));
+                {
+                    let mut q = st.queue.lock().unwrap();
+                    q.end_speed(id);
+                    match result {
+                        Ok(state) => q.set(id, state),
+                        Err(Error::NeedsPremium) => q.set(id, ItemState::Waiting),
+                        Err(e) => {
+                            // a refused or expired link is useless; one that broke mid-download still works for a retry
+                            let link_bad = matches!(e, Error::Http { .. }) || e.to_string().contains("expired");
+                            if let Some(i) = q.get_mut(id) { if link_bad { i.nxm = None; } }
+                            q.set(id, ItemState::Failed { message: e.to_string() });
+                        }
                     }
                 }
-                drop(q);
                 emit(&app);
                 st.pump.notify_one();
+                if ask_again && st.nexus.signed_in() { crate::account::check(&app, &st).await; }
             });
         }
     }

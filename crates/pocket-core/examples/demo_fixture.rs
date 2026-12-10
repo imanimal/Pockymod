@@ -13,7 +13,7 @@ use std::sync::Mutex;
 async fn main() {
     let out = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "src/lib/demo".into()));
     std::fs::create_dir_all(&out).unwrap();
-    let client = NexusClient::new(None).unwrap();
+    let client = NexusClient::new().unwrap();
     let db = Mutex::new(Db::memory().unwrap());
     let r = browse::search(&client, &db, &BrowseQuery { count: 40, ..Default::default() }, &LocalFilter::default()).await.unwrap();
     std::fs::write(out.join("browse.json"), serde_json::to_string_pretty(&r).unwrap()).unwrap();

@@ -6,7 +6,7 @@ use pocket_core::{Error, Result};
 use tauri::{AppHandle, Emitter, State};
 
 async fn patch_and_premium(state: &State<'_, AppState>) -> (Option<String>, bool) {
-    let premium = state.user.read().await.as_ref().is_some_and(|u| u.is_premium);
+    let premium = crate::account::premium(state);
     let (g, setting) = { let d = state.db.lock().unwrap(); (crate::state::Paths::load(&d).game_dir, d.setting("game.patch").ok().flatten().filter(|s| !s.is_empty())) };
     let detected = g.and_then(|g| pocket_core::cyberpunk::game::inspect(&g).detected_patch);
     (detected.or(setting).or_else(|| Some(pocket_core::cyberpunk::patches::latest().version.to_string())), premium)
@@ -69,12 +69,8 @@ pub async fn collection_install(app: AppHandle, state: State<'_, AppState>, chec
             let _ = pocket_core::collection_manifest::store(&state.db.lock().unwrap(), &m, &names);
         }
     }
-    {
-        let premium = state.user.read().await.as_ref().is_some_and(|u| u.is_premium);
-        let mut q = state.queue.lock().unwrap();
-        q.premium = premium;
-        for i in items { q.add(i); }
-    }
+    crate::account::premium_now(&app, &state).await;
+    { let mut q = state.queue.lock().unwrap(); for i in items { q.add(i); } }
     state.pump.notify_one();
     runner::emit(&app);
     Ok(runner::snapshot(&app))

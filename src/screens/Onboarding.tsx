@@ -3,14 +3,11 @@ import { useEffect, useState } from "react";
 import { Icon } from "../ui/Icon";
 import { Logo } from "../ui/Logo";
 import { Key, Lcd, Module, Pill } from "../ui/pocket";
-import { errorText, game, handler, nexus, nexusPages, paths, pickFolder, settings, type GameInstall, type HandlerStatus, type NexusStatus, type PathsView } from "../lib/api";
+import { errorText, game, handler, nexus, paths, pickFolder, settings, type GameInstall, type HandlerStatus, type NexusStatus, type PathsView } from "../lib/api";
 import { ExistingBody } from "./Existing";
 import { Scanner, type ScanLine } from "../ui/Scanner";
 import { toast } from "../ui/toast";
 import { NexusSignIn } from "../ui/SignIn";
-
-/** Nexus's personal API key page (its account settings). */
-export const API_KEY_PAGE = "https://next.nexusmods.com/settings/api-keys";
 
 type Step = "game" | "account" | "existing" | "links" | "done";
 const STEPS: Array<{ id: Step; label: string }> = [
@@ -97,45 +94,23 @@ function GameStep({ onNext }: { onNext: () => void }) {
 }
 
 function AccountStep({ onNext }: { onNext: () => void }) {
-  const [key, setKey] = useState("");
-  const [name, setName] = useState<string | null>(null);
-  const [premium, setPremium] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [st, setSt] = useState<NexusStatus | null>(null);
-  // with sign-in on offer, the key field waits behind a link
-  const [useKey, setUseKey] = useState(false);
-  useEffect(() => { nexus.status().then((s) => { setSt(s); if (s.user) { setName(s.user.name); setPremium(s.user.isPremium); } }).catch(() => {}); }, []);
-  const save = async () => {
-    if (!key || busy) return;
-    setBusy(true);
-    try { const s = await nexus.setKey(key); setName(s.user?.name ?? ""); setPremium(!!s.user?.isPremium); setKey(""); } catch (e) { toast(errorText(e), true); } finally { setBusy(false); }
-  };
+  useEffect(() => { nexus.status().then(setSt).catch(() => {}); }, []);
+  const user = st?.user;
   return (
     <Module icon="key" title="Connect Nexus Mods" band="hot" count="optional">
-      {name !== null ? (
-        <p>Connected{name && <> as <b className="hi">{name}</b></>} {premium ? <Pill tone="ok">Premium</Pill> : <Pill>Free</Pill>}</p>
+      {st?.signedIn ? (
+        <p>Signed in{user && <> as <b className="hi">{user.name}</b></>} {user && (user.isPremium ? <Pill tone="ok">Premium</Pill> : <Pill>Free</Pill>)}</p>
+      ) : st && !st.signInAvailable ? (
+        <p>Signing in with Nexus isn't switched on in this build yet. Browsing works without it</p>
       ) : (
         <>
-          {st?.signInAvailable ? <>
-            <p>Sign in to download. Browsing works without it</p>
-            <NexusSignIn status={st} primary onDone={(s) => { setName(s.user?.name ?? ""); setPremium(!!s.user?.isPremium); }} />
-          </> : <p>Paste your Nexus API key to download. Browsing works without it</p>}
-          {st?.signInAvailable && !useKey ? (
-            <button type="button" className="linkish" style={{ marginTop: ".6em", fontSize: ".86em" }} onClick={() => setUseKey(true)}
-              title="A personal key from your Nexus settings, if you'd rather not sign in">Use an API key instead</button>
-          ) : <>
-            <div className="actions" style={{ flexWrap: "nowrap", marginTop: ".5em" }}>
-              <label className="fbox"><input className="finput" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="Personal API key" aria-label="Nexus API key" autoFocus={useKey} onKeyDown={(e) => { if (e.key === "Enter") void save(); }} /></label>
-              <Key icon="check" disabled={!key} busy={busy} onClick={save} title={key ? "Saved in Windows Credential Manager" : "Paste a key first"}>Connect</Key>
-            </div>
-            <button type="button" className="linkish" style={{ marginTop: ".4em", fontSize: ".86em" }}
-              title="nexusmods.com, your avatar, Site preferences, API keys"
-              onClick={() => nexusPages.url(API_KEY_PAGE).catch((e) => toast(errorText(e), true))}>Get my key</button>
-          </>}
+          <p>Sign in to download. Browsing works without it</p>
+          <NexusSignIn status={st} primary onDone={setSt} />
         </>
       )}
       <div className="actions" style={{ justifyContent: "flex-end", marginTop: ".8em" }}>
-        <Key variant={name !== null ? "dark" : "ghost"} icon="chevron" onClick={onNext}>{name !== null ? "Next" : "Later"}</Key>
+        <Key variant={st?.signedIn ? "dark" : "ghost"} icon="chevron" onClick={onNext}>{st?.signedIn ? "Next" : "Later"}</Key>
       </div>
     </Module>
   );

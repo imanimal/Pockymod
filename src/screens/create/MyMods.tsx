@@ -60,7 +60,7 @@ export function MyMods({ mine, loading, error, me, who, onLoad, onPublish, onNew
     <Module icon="user" title="My mods">
       <div>{lookup}</div>
       {error && <div className="note warn" style={{ marginTop: ".6em" }}>{error}</div>}
-      <p className="dim hint">Read-only without an API key</p>
+      <p className="dim hint">Read-only until you sign in to Nexus</p>
     </Module>
   );
 
@@ -107,7 +107,7 @@ export function MyMods({ mine, loading, error, me, who, onLoad, onPublish, onNew
           {!other ? <Key variant="ghost" size="sm" icon="browse" onClick={() => setOther(true)}>Look up another member</Key> : null}
         </div>
         {other && <div style={{ marginTop: ".6em" }}>{lookup}</div>}
-        {!mine.own && <p className="dim hint">{me ? "Another member's mods, read-only" : "Read-only without an API key"}</p>}
+        {!mine.own && <p className="dim hint">{me ? "Another member's mods, read-only" : "Read-only until you sign in to Nexus"}</p>}
         {error && <div className="note warn" style={{ marginTop: ".6em" }}>{error}</div>}
       </Module>
 
@@ -250,7 +250,7 @@ function Manage({ m, canPublish, onPublish, onClose, onUnpin }: { m: MyMod; canP
             <Key icon="web" onClick={() => openNexus(links.edit)}>Edit the page</Key>
             <Key icon="file" onClick={() => openNexus(links.editFiles)}>Manage files</Key>
           </div>
-          {!canPublish && <p className="dim hint">Only the owner can publish, with their API key</p>}
+          {!canPublish && <p className="dim hint">Only the owner can publish, signed in to Nexus</p>}
 
           <div className="sub-h">On Nexus</div>
           <div className="actions">

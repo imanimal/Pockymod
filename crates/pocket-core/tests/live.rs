@@ -10,7 +10,7 @@ use std::sync::Mutex;
 #[tokio::test]
 #[ignore]
 async fn search_detail_and_cache() {
-    let client = NexusClient::new(None).unwrap();
+    let client = NexusClient::new().unwrap();
     let db = Mutex::new(Db::memory().unwrap());
     let q = BrowseQuery { text: Some("vehicle".into()), sort: SortKey::Relevance, frameworks: vec![Framework::Cet], count: 10, ..Default::default() };
     let r = browse::search(&client, &db, &q, &LocalFilter::default()).await.unwrap();
@@ -39,7 +39,7 @@ async fn search_detail_and_cache() {
 #[ignore]
 async fn collections_browse_revision_and_check() {
     use pocket_core::collections::{self, CollectionQuery};
-    let client = NexusClient::new(None).unwrap();
+    let client = NexusClient::new().unwrap();
     let db = Mutex::new(Db::memory().unwrap());
     let page = collections::browse(&client, &db, &CollectionQuery::default()).await.unwrap();
     assert!(page.total_count > 0 && !page.nodes.is_empty());
@@ -57,7 +57,7 @@ async fn collections_browse_revision_and_check() {
 #[ignore]
 async fn author_tools() {
     use pocket_core::creator::mods;
-    let client = NexusClient::new(None).unwrap();
+    let client = NexusClient::new().unwrap();
     let db = Mutex::new(Db::memory().unwrap());
     // the uploader of ArchiveXL, by name and by id
     let id = mods::resolve_member(&client, "psiberx").await.unwrap();

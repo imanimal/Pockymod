@@ -1,6 +1,7 @@
 //! For mod authors: check a mod before it goes up, pack it the way managers expect, and publish a new version.
 //!
-//! Publishing uses Nexus's Upload API (open beta since 2026-03, "focused on updating your mods"). The calls follow
+//! Publishing uses Nexus's Upload API (open beta since 2026-03, "focused on updating your mods"), as the signed-in
+//! account: every call carries the sign-in's access token and the app never asks for an API key. The calls follow
 //! Nexus's own GitHub Action (github.com/Nexus-Mods/upload-action, read 2026-11-04), base https://api.nexusmods.com/v3:
 //!   POST /uploads/multipart { filename, size_bytes } → { data: { id, part_presigned_urls[], part_size_bytes, complete_presigned_url } }
 //!   PUT each part to its URL (keep the ETag) → POST the CompleteMultipartUpload XML to complete_presigned_url
@@ -12,19 +13,21 @@
 //! verified live to equal GraphQL `uid` and v3 `GET /games/{domain}/mods/{id}` → `data.id`), not the number in the
 //! page's address, so the changelog call converts it. The file id is the update chain ("file group id" in earlier
 //! versions of the action); `mods` lists them so authors do not have to look them up.
-//! UNVERIFIED here (needs an author's key): every call. A brand-new mod page still needs the website's upload form.
+//! UNVERIFIED here (needs an author's account): every call, and that v3 takes a sign-in's access token for them (the
+//! action itself sends an API key; the v3 schema speaks of "a user token or an API key"). A brand-new mod page still
+//! needs the website's upload form.
 
 pub mod mods;
 
 use crate::archive;
 use crate::cyberpunk::layout::{plan_install, FileKind, InstallPlan};
 use crate::error::{Error, Result};
+use crate::nexus::NexusClient;
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-
-pub const UPLOAD_BASE: &str = "https://api.nexusmods.com/v3";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,32 +133,52 @@ pub struct Publish {
     pub update_mod_version: bool,
 }
 
-/// Upload a new version of a file. `progress(sent, total)` follows the parts.
-pub async fn publish(http: &reqwest::Client, key: &str, p: &Publish, mut progress: impl FnMut(u64, u64)) -> Result<u64> {
+/// An id Nexus sent or the author picked, before it goes into the path of a request that carries the access token.
+fn path_id(id: &str) -> Result<&str> {
+    let id = id.trim();
+    if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { Ok(id) }
+    else { Err(Error::Decode("an id that can't go in a request".into())) }
+}
+
+/// What a failed Upload API call says to the author. A 401 has already retired the access token (see
+/// `NexusClient::send`), so the next request fetches a new one and the account is checked again.
+fn refused(what: &str, e: Error) -> Error {
+    match e {
+        Error::Http { status: 403, .. } => Error::Http { status: 403, message: format!("{what}: Nexus didn't allow it for this sign-in. Only the mod's owner and team can upload to it") },
+        Error::SignedOut => Error::Http { status: 401, message: format!("{what}: Nexus didn't take the sign-in. Try again, and sign in again if it keeps happening") },
+        Error::Http { status, message } => Error::Http { status, message: format!("{what}: {}", message.chars().take(300).collect::<String>()) },
+        e => e,
+    }
+}
+
+/// Upload a new version of a file as the signed-in account. `progress(sent, total)` follows the parts. The parts go
+/// to the presigned addresses Nexus hands out, through the client that carries no credentials.
+pub async fn publish(client: &NexusClient, p: &Publish, mut progress: impl FnMut(u64, u64)) -> Result<u64> {
+    let http = client.http();
+    let file_id = path_id(&p.file_id)?;
     let size = fs::metadata(&p.file).map_err(|_| Error::Invalid(format!("{} isn't there any more. Pack it again or pick the file again", p.file.display())))?.len();
     let fname = p.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "mod.zip".into());
-    let api = |m: reqwest::Method, path: &str| http.request(m, format!("{UPLOAD_BASE}{path}")).header("apikey", key)
-        .header("Application-Name", crate::APP_NAME).header("Application-Version", crate::APP_VERSION);
-    let fail = |what: &str, status: u16, text: String| Error::Http { status, message: format!("{what}: {}", text.chars().take(300).collect::<String>()) };
+    let part_failed = |what: &str, status: u16, text: String| Error::Http { status, message: format!("{what}: {}", text.chars().take(300).collect::<String>()) };
 
-    let r = api(reqwest::Method::POST, "/uploads/multipart").json(&serde_json::json!({ "filename": fname, "size_bytes": size.to_string() })).send().await?;
-    let st = r.status().as_u16();
-    if !r.status().is_success() { return Err(fail("Nexus did not start the upload", st, r.text().await.unwrap_or_default())); }
-    let v: serde_json::Value = r.json().await?;
+    let v = client.v3(Method::POST, "/uploads/multipart", Some(&serde_json::json!({ "filename": fname, "size_bytes": size.to_string() }))).await
+        .map_err(|e| refused("Nexus did not start the upload", e))?;
     let d = &v["data"];
     let id = d["id"].as_str().map(str::to_owned).or_else(|| d["id"].as_u64().map(|n| n.to_string())).ok_or_else(|| Error::Decode("no upload id".into()))?;
+    let id = path_id(&id)?;
     let part = d["part_size_bytes"].as_u64().unwrap_or(size.max(1));
     let urls: Vec<String> = d["part_presigned_urls"].as_array().into_iter().flatten().filter_map(|u| u.as_str().map(str::to_owned)).collect();
     let complete = d["complete_presigned_url"].as_str().unwrap_or("").to_string();
+    // the file itself only travels encrypted
+    if urls.is_empty() || urls.iter().chain([&complete]).any(|u| !u.starts_with("https://")) { return Err(Error::Decode("no upload addresses the app can use".into())); }
 
     let data = tokio::fs::read(&p.file).await?;
     let mut etags = Vec::new();
     for (i, url) in urls.iter().enumerate() {
-        let from = (i as u64 * part) as usize;
+        let from = ((i as u64 * part).min(size)) as usize;
         let to = ((i as u64 + 1) * part).min(size) as usize;
         let r = http.put(url).header("Content-Type", "application/octet-stream").body(data[from..to].to_vec()).send().await?;
         let st = r.status().as_u16();
-        if !r.status().is_success() { return Err(fail(&format!("Part {} did not upload", i + 1), st, r.text().await.unwrap_or_default())); }
+        if !r.status().is_success() { return Err(part_failed(&format!("Part {} did not upload", i + 1), st, r.text().await.unwrap_or_default())); }
         etags.push(r.headers().get("ETag").and_then(|e| e.to_str().ok()).unwrap_or("").replace('"', ""));
         progress(to as u64, size);
     }
@@ -163,15 +186,17 @@ pub async fn publish(http: &reqwest::Client, key: &str, p: &Publish, mut progres
         etags.iter().enumerate().map(|(i, e)| format!("  <Part>\n    <PartNumber>{}</PartNumber>\n    <ETag>{e}</ETag>\n  </Part>", i + 1)).collect::<Vec<_>>().join("\n"));
     let r = http.post(&complete).header("Content-Type", "application/xml").body(xml).send().await?;
     let st = r.status().as_u16();
-    if !r.status().is_success() { return Err(fail("The upload did not complete", st, r.text().await.unwrap_or_default())); }
-    let r = api(reqwest::Method::POST, &format!("/uploads/{id}/finalise")).send().await?;
-    let st = r.status().as_u16();
-    if !r.status().is_success() { return Err(fail("Nexus did not accept the upload", st, r.text().await.unwrap_or_default())); }
+    if !r.status().is_success() { return Err(part_failed("The upload did not complete", st, r.text().await.unwrap_or_default())); }
+    client.v3(Method::POST, &format!("/uploads/{id}/finalise"), None).await.map_err(|e| refused("Nexus did not accept the upload", e))?;
     // Nexus scans the file; wait for it, backing off
     let mut wait = 2000u64;
     loop {
-        let r = api(reqwest::Method::GET, &format!("/uploads/{id}")).send().await?;
-        let v: serde_json::Value = r.json().await.unwrap_or_default();
+        let v = match client.v3(Method::GET, &format!("/uploads/{id}"), None).await {
+            Ok(v) => v,
+            // Nexus is busy or out of reach for a moment: ask again after the wait. A refusal or a rate limit ends it
+            Err(Error::Network(_)) | Err(Error::Http { status: 500..=599, .. }) => serde_json::Value::Null,
+            Err(e) => return Err(refused("Nexus did not say how the upload went", e)),
+        };
         let state = v["data"]["state"].as_str().unwrap_or("").to_ascii_lowercase();
         if state == "available" { break; }
         // UNVERIFIED: the names of the states a refused upload ends in
@@ -184,15 +209,12 @@ pub async fn publish(http: &reqwest::Client, key: &str, p: &Publish, mut progres
     }
     let body = serde_json::json!({ "upload_id": id, "name": p.display_name.clone().unwrap_or(fname), "description": p.description, "version": p.version,
         "file_category": p.category, "archive_existing_file": p.archive_existing, "update_mod_version": p.update_mod_version });
-    let r = api(reqwest::Method::POST, &format!("/mod-files/{}/versions", p.file_id.trim())).json(&body).send().await?;
-    let st = r.status().as_u16();
-    if !r.status().is_success() { return Err(fail("Nexus did not add the version", st, r.text().await.unwrap_or_default())); }
-    let v: serde_json::Value = r.json().await?;
+    let v = client.v3(Method::POST, &format!("/mod-files/{file_id}/versions"), Some(&body)).await.map_err(|e| refused("Nexus did not add the version", e))?;
     let version_id = v["data"]["version"]["id"].as_u64().unwrap_or(0);
     if let (Some(text), Some(mod_id)) = (p.changelog.as_deref().filter(|t| !t.trim().is_empty()), p.mod_id) {
         let uid = mods::mod_uid(mod_id);
         // the version is up by now: a changelog that fails to post must not report the whole publish as failed
-        let _ = api(reqwest::Method::POST, &format!("/mods/{uid}/changelogs")).json(&serde_json::json!({ "version": p.version, "changelog": text })).send().await;
+        let _ = client.v3(Method::POST, &format!("/mods/{uid}/changelogs"), Some(&serde_json::json!({ "version": p.version, "changelog": text }))).await;
     }
     Ok(version_id)
 }
@@ -208,6 +230,12 @@ fn id_string<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_ids_go_into_a_request_path() {
+        assert_eq!(path_id(" 4f1c-88_a ").unwrap(), "4f1c-88_a");
+        for bad in ["", "1/../../v1/users", "7?x=1", "a b", "9#"] { assert!(path_id(bad).is_err(), "{bad}"); }
+    }
 
     #[test]
     fn publish_takes_a_file_id_as_number_or_text() {

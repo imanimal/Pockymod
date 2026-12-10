@@ -128,6 +128,11 @@ impl Db {
         Ok(())
     }
 
+    pub fn cache_drop(&self, key: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM query_cache WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
     pub fn cache_prune(&self, older_than: i64) -> Result<usize> {
         Ok(self.conn.execute("DELETE FROM query_cache WHERE fetched_at < ?1", params![older_than])?)
     }

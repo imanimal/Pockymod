@@ -1,5 +1,6 @@
 //! Tauri shell: window setup and commands. All Nexus and file logic lives in `pocket-core`.
 
+mod account;
 mod background;
 mod browser;
 mod commands;
@@ -18,6 +19,10 @@ fn app_info() -> serde_json::Value {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Certificates are checked against Windows's own trust store and nothing else. A root handed in through the
+    // environment would let whoever set it read the sign-in's tokens, so those two variables are dropped before
+    // anything connects.
+    for v in ["SSL_CERT_FILE", "SSL_CERT_DIR"] { std::env::remove_var(v); }
     tauri::Builder::default()
         // a second start (for example Windows opening an nxm:// link) hands its arguments to this window and exits
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -52,6 +57,7 @@ pub fn run() {
             let handle = app.handle().clone();
             state.nexus.set_observer(std::sync::Arc::new(move |rl| { let _ = handle.emit("rate-limit", rl); }));
             app.manage(state);
+            account::watch(app.handle());
             runner::start(app.handle().clone());
             // the tray, the quiet checks, and no window when started in the background (after an update, at sign-in)
             if let Err(e) = tray::install(app.handle()) { eprintln!("tray: {e}"); }
@@ -110,8 +116,7 @@ pub fn run() {
             commands::browser::browser_sign_in,
             commands::browser::browser_sign_out,
             commands::nexus::nexus_status,
-            commands::nexus::nexus_set_key,
-            commands::nexus::nexus_clear_key,
+            commands::nexus::nexus_sign_out,
             commands::nexus::nexus_sign_in,
             commands::nexus::nexus_sign_in_cancel,
             commands::nexus::rate_limit,

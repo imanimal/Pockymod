@@ -1,12 +1,13 @@
-//! v1 REST calls: account, download links, endorse, track, updates. All need the API key.
-//! UNVERIFIED live: v1 answers 401 without a key, so none of these shapes could be checked from the build machine.
+//! v1 REST calls: account, download links, endorse, track, updates. All need a sign-in.
+//! UNVERIFIED live: v1 answers 401 without an account, so none of these shapes could be checked from the build machine.
 //! Paths and fields follow the public v1 docs and Vortex's client. Fields are optional where the docs are unclear.
 
 use super::NexusClient;
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
 
-/// `GET /v1/users/validate.json`. The response also carries the key and an email; neither is kept.
+/// `GET /v1/users/validate.json`: who the access token belongs to, and whether they have Premium. This answer is
+/// the app's only source for both. The response also carries an email, which is not kept.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all(serialize = "camelCase"))]
 pub struct NexusUser {
@@ -54,7 +55,8 @@ impl NexusClient {
 
     pub async fn validate(&self) -> Result<NexusUser> { self.v1_get("/users/validate.json").await }
 
-    /// Premium: a direct link. Free accounts must pass the `key` and `expires` from an nxm:// link.
+    /// Premium: a direct link. Free accounts must pass the `key` and `expires` from an nxm:// link (the one-download
+    /// key the site's Mod Manager Download button makes).
     pub async fn download_links(&self, mod_id: u32, file_id: u32, nxm: Option<(&str, i64)>) -> Result<Vec<DownloadLink>> {
         let mut path = format!("/games/{}/mods/{mod_id}/files/{file_id}/download_link.json", crate::GAME_DOMAIN);
         if let Some((key, expires)) = nxm {

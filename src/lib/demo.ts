@@ -15,7 +15,7 @@ import myModFilesFixture from "./demo/my-mod-files.json";
 const marketFiles = import.meta.glob("../../marketplace/**/*.json", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 
 const rate: RateDisplay = { level: "unknown", remaining: null, limit: null, window: "hour", resetsAt: null, throttledUntil: null };
-const signedOut = (): NexusStatus => ({ hasKey: false, user: null, rateLimit: rate, signedInWith: null, keySaved: false, signInAvailable: true });
+const signedOut = (): NexusStatus => ({ signedIn: false, user: null, rateLimit: rate, signInAvailable: true, accountError: null });
 let status: NexusStatus = signedOut();
 /** Stops the pretend wait for the browser. */
 let stopSignIn: (() => void) | null = null;
@@ -167,10 +167,10 @@ function search(q: BrowseQuery, local: LocalFilter): BrowseResult {
   return { ...fixture, total: nodes.length, offset: q.offset, nodes: nodes.slice(q.offset, q.offset + q.count), filteredOnPage: before - nodes.length, fromCache: false };
 }
 
-function signedIn(how: "nexus" | "key"): NexusStatus {
+function signedIn(): NexusStatus {
   const rateLimit: RateDisplay = { level: "ok", remaining: 487, limit: 500, window: "hour", resetsAt: null, throttledUntil: null };
   demoEmit("rate-limit", rateLimit);
-  return { hasKey: true, user: { userId: 1, name: "demo-user", isPremium: false, isSupporter: false }, rateLimit, signedInWith: how, keySaved: how === "key", signInAvailable: true };
+  return { signedIn: true, user: { userId: 1, name: "demo-user", isPremium: false, isSupporter: false }, rateLimit, signInAvailable: true, accountError: null };
 }
 
 export function installDemo() {
@@ -178,17 +178,11 @@ export function installDemo() {
   registerDemo({
     nexus_status: () => status,
     rate_limit: () => status.rateLimit,
-    nexus_set_key: ({ key }) => {
-      if (String(key).trim().length < 16) throw { kind: "invalid", message: "That does not look like a Nexus API key" };
-      // a key pasted while signed in is kept for publishing; the sign-in stays in use
-      status = status.signedInWith === "nexus" ? { ...status, keySaved: true } : signedIn("key");
-      return status;
-    },
-    nexus_clear_key: () => { status = signedOut(); return status; },
+    nexus_sign_out: () => { status = signedOut(); return status; },
     // the pretend approval page is "approved" after a couple of seconds
     nexus_sign_in: () => new Promise((ok, fail) => {
       stopSignIn?.();
-      const t = setTimeout(() => { stopSignIn = null; status = signedIn("nexus"); ok(status); }, 2000);
+      const t = setTimeout(() => { stopSignIn = null; status = signedIn(); ok(status); }, 2000);
       stopSignIn = () => { clearTimeout(t); stopSignIn = null; fail({ kind: "cancelled", message: "Cancelled" }); };
     }),
     nexus_sign_in_cancel: () => { stopSignIn?.(); },
@@ -213,8 +207,8 @@ export function installDemo() {
     },
     queue_remove: ({ id }) => { const i = q.findIndex((x) => x.id === id); if (i >= 0) q.splice(i, 1); pump(); return snapshot(); },
     queue_retry: ({ id }) => { const k = q.findIndex((x) => x.id === id); if (k >= 0 && q[k].state.state === "failed") q[k].state = { state: "waiting" }; pump(); return snapshot(); },
-    mod_endorse: () => { if (!status.hasKey) throw { kind: "no_key", message: "Not signed in to Nexus. Sign in from Settings" }; },
-    mod_track: () => { if (!status.hasKey) throw { kind: "no_key", message: "Not signed in to Nexus. Sign in from Settings" }; },
+    mod_endorse: () => { if (!status.signedIn) throw { kind: "not_signed_in", message: "Not signed in to Nexus. Sign in from Settings" }; },
+    mod_track: () => { if (!status.signedIn) throw { kind: "not_signed_in", message: "Not signed in to Nexus. Sign in from Settings" }; },
     updates_skip: () => { demoEmit("updates", []); return []; },
     queue_cancel: ({ id }) => { const k = q.findIndex((x) => x.id === id); if (k >= 0) q[k].state = { state: "failed", message: "Cancelled. Retry resumes it" }; pump(); return snapshot(); },
     queue_clear_finished: () => { for (let i = q.length - 1; i >= 0; i--) if (["done", "failed"].includes(q[i].state.state)) q.splice(i, 1); demoEmit("queue", snapshot()); return snapshot(); },
@@ -234,7 +228,7 @@ export function installDemo() {
     open_nexus_page: ({ modId, fileId }) => demoOpenPage(`https://www.nexusmods.com/cyberpunk2077/mods/${modId}${fileId ? `?tab=files&file_id=${fileId}&nmm=1` : ""}`),
     open_nexus_url: ({ url }) => demoOpenPage(String(url)),
     browser_state: () => demoBrowser,
-    endorse_status: () => ({ hasKey: true, endorsed: [...demoEndorsed], candidates: installs.filter((i) => i.modId < 900000000 && !demoEndorsed.has(i.modId) && !demoNo.has(i.modId))
+    endorse_status: () => ({ signedIn: true, endorsed: [...demoEndorsed], candidates: installs.filter((i) => i.modId < 900000000 && !demoEndorsed.has(i.modId) && !demoNo.has(i.modId))
       .filter((i, n, a) => a.findIndex((x) => x.modId === i.modId) === n).map((i) => ({ modId: i.modId, name: i.name, version: i.version })) }),
     endorse_many: ({ mods }) => { for (const [id] of mods as Array<[number, string]>) demoEndorsed.add(id); return [(mods as unknown[]).length, null]; },
     endorse_decline: ({ modIds }) => { for (const id of modIds as number[]) demoNo.add(id); },
@@ -610,11 +604,11 @@ const later = <T,>(v: T, ms = 250) => new Promise<T>((ok) => setTimeout(() => ok
 if (!inTauri()) registerDemo({
   creator_my_mods: ({ user }) => {
     const typed = String(user ?? "").trim();
-    if (!typed && !status.hasKey) throw { kind: "invalid", message: "Sign in to Nexus in Settings, or type your Nexus user name to see your mods" };
+    if (!typed && !status.signedIn) throw { kind: "invalid", message: "Sign in to Nexus in Settings, or type your Nexus user name to see your mods" };
     const known = new Set(demoMine.mods.map((m) => m.modId));
     const missingPinned = demoPins.filter((id) => !known.has(id)).map((modId) => ({ modId, links: { ...demoMine.mods[0].links,
       page: `https://www.nexusmods.com/cyberpunk2077/mods/${modId}`, edit: `https://www.nexusmods.com/cyberpunk2077/mods/edit/?id=${modId}` } }));
-    return later({ ...demoMine, own: status.hasKey && !typed, missingPinned, fetchedAt: Math.floor(Date.now() / 1000), fromCache: false }, 400);
+    return later({ ...demoMine, own: status.signedIn && !typed, missingPinned, fetchedAt: Math.floor(Date.now() / 1000), fromCache: false }, 400);
   },
   creator_mod_files: ({ modId }) => {
     const d = demoManage.find((x) => x.modId === Number(modId));
@@ -622,7 +616,7 @@ if (!inTauri()) registerDemo({
     return later(d);
   },
   creator_upload_targets: ({ modId }) => {
-    if (!status.hasKey) throw { kind: "no_key", message: "Not signed in to Nexus. Sign in from Settings" };
+    if (!status.signedIn) throw { kind: "not_signed_in", message: "Not signed in to Nexus. Sign in from Settings" };
     const m = demoMine.mods.find((x) => x.modId === Number(modId));
     return later((m?.files ?? []).filter((f) => f.groupId != null).map((f) => ({ id: String(f.groupId), name: f.name, versionsCount: 1 + (m?.oldFiles ?? 0),
       lastUploadedAt: new Date(f.date * 1000).toISOString(), isActive: true, groupId: f.groupId })));

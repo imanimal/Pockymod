@@ -10,8 +10,8 @@ import { bump } from "../../lib/version";
 import { prefillFor } from "./MyMods";
 import { fileCategoryText, fileName, openNexus, type FileCategory, type Pack, type PublishPrefill } from "./shared";
 
-export function Publish({ pack, mine, hasKey, prefill, onPack, onPublished }: {
-  pack: Pack; mine: MyMods | null; hasKey: boolean; prefill: PublishPrefill | null; onPack: () => void; onPublished: () => void;
+export function Publish({ pack, mine, signedIn, prefill, onPack, onPublished }: {
+  pack: Pack; mine: MyMods | null; signedIn: boolean; prefill: PublishPrefill | null; onPack: () => void; onPublished: () => void;
 }) {
   const own = mine?.own ? mine : null;
   const [modId, setModId] = useState("");
@@ -46,14 +46,14 @@ export function Publish({ pack, mine, hasKey, prefill, onPack, onPublished }: {
     if (f) choose(prefillFor(m, f));
   }, [own, prefill, modId]);
 
-  // with a key, ask Nexus which files of the mod take uploads, and use its id for the picked one
+  // signed in, ask Nexus which files of the mod take uploads, and use its id for the picked one
   useEffect(() => {
     setTargets(null); setTargetsErr(null);
-    if (!hasKey || !modId || byHand) return;
+    if (!signedIn || !modId || byHand) return;
     let live = true;
     authoring.uploadTargets(Number(modId)).then((t) => { if (live) setTargets(t); }).catch((e) => { if (live) setTargetsErr(errorText(e)); });
     return () => { live = false; };
-  }, [hasKey, modId, byHand]);
+  }, [signedIn, modId, byHand]);
   useEffect(() => {
     const hit = targets?.find((t) => t.groupId != null && String(t.groupId) === fileId);
     if (hit && hit.id !== fileId) setFileId(hit.id);
@@ -62,10 +62,10 @@ export function Publish({ pack, mine, hasKey, prefill, onPack, onPublished }: {
   const mod = own?.mods.find((m) => String(m.modId) === modId) ?? null;
   const listed = !!targets?.some((t) => t.id === fileId);
   // asking Nexus for the upload targets: hold the "not listed" warning until it answers
-  const asking = hasKey && !!modId && !byHand && targets === null && !targetsErr;
+  const asking = signedIn && !!modId && !byHand && targets === null && !targetsErr;
   const next = current ? bump(current) : null;
   const zip = pack.zip;
-  const why = !hasKey ? "Needs your Nexus API key" : !zip ? "Pack your folder or choose an archive first" : !fileId ? "Pick the file this is a new version of"
+  const why = !signedIn ? "Sign in to Nexus first" : !zip ? "Pack your folder or choose an archive first" : !fileId ? "Pick the file this is a new version of"
     : !pack.version ? "Set the version" : pack.busy === "pack" ? "Wait for the zip to finish packing" : null;
 
   const publish = () => run(async () => {
@@ -80,7 +80,7 @@ export function Publish({ pack, mine, hasKey, prefill, onPack, onPublished }: {
   return (
     <div className="grid2 cr-publish" style={{ alignItems: "start" }}>
       <Module icon="share" title="Publish a new version" band="hot" count="Upload API, beta">
-        {!hasKey && <div className="note warn">Needs your Nexus API key, add it in <SettingsLink section="Nexus account" /></div>}
+        {!signedIn && <div className="note warn">Publishing needs your Nexus sign-in. Sign in from <SettingsLink section="Nexus account" /></div>}
 
         <div className="sub-h">Which file</div>
         {own && !byHand ? <>

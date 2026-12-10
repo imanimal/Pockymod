@@ -1,5 +1,5 @@
 // Sign in with Nexus: Nexus's approval page opens in the browser and the app waits for it. Shows nothing until Nexus
-// has issued the app's client ID; the personal-key field stays nearby for tinkerers.
+// has issued the app's client ID. It is the only way to connect an account.
 import { useEffect, useRef, useState } from "react";
 import { Key } from "./pocket";
 import { toast } from "./toast";
@@ -17,7 +17,7 @@ export function NexusSignIn({ status, onDone, primary }: { status: NexusStatus |
     setWaiting(true);
     toast("Approve Pockymod on Nexus in your browser");
     nexus.signIn()
-      .then((st) => { toast(`Signed in as ${st.user?.name ?? "your Nexus account"}`); if (live.current) onDone(st); })
+      .then((st) => { toast(st.user ? `Signed in as ${st.user.name}` : "Signed in. Nexus hasn't confirmed your account yet"); if (live.current) onDone(st); })
       .catch((e) => { if (errorKind(e) !== "cancelled") toast(errorText(e), true); })
       .finally(() => { waitingRef.current = false; if (live.current) setWaiting(false); });
   };

@@ -38,7 +38,7 @@ Installing
 
 Unzip the download and run the setup exe inside. It installs for your Windows user, so it doesn't need admin rights. The installer isn't signed yet, so Windows may say it protected your PC. Click More info, then Run anyway.
 
-On first start, paste your Nexus API key (on nexusmods.com: your avatar, Site preferences, API keys). You can browse without one.
+On first start, press Sign in with Nexus and approve it in your browser. You can browse without signing in.
 
 Pockymod updates itself from GitHub. You can turn that off in Settings, Background.
 

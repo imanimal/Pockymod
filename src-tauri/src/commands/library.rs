@@ -112,12 +112,9 @@ pub async fn queue_add(app: AppHandle, state: State<'_, AppState>, mod_id: u32, 
     let already = installed_or_present(&state).await?;
     let mut items = queue::with_dependencies(&state.nexus, &state.db, mod_id, file_id, &already).await?;
     if !with_dependencies { items.retain(|i| i.mod_id == mod_id); }
-    {
-        let premium = state.user.read().await.as_ref().is_some_and(|u| u.is_premium);
-        let mut q = state.queue.lock().unwrap();
-        q.premium = premium;
-        for i in items { q.add(i); }
-    }
+    // the queue takes its Premium switch from the account: Nexus is asked now if it hasn't answered yet
+    crate::account::premium_now(&app, &state).await;
+    { let mut q = state.queue.lock().unwrap(); for i in items { q.add(i); } }
     state.pump.notify_one();
     runner::emit(&app);
     Ok(runner::snapshot(&app))
@@ -177,7 +174,7 @@ pub async fn open_nexus_page(app: AppHandle, mod_id: u32, file_id: Option<u32>) 
     runner::open_nexus(&app, &runner::file_page(mod_id, file_id))
 }
 
-/// Pages on nexusmods.com the app links to (account settings, API keys, collections), opened where pages open.
+/// Pages on nexusmods.com the app links to (account settings, Premium, collections), opened where pages open.
 #[tauri::command]
 pub async fn open_nexus_url(app: AppHandle, url: String) -> Result<()> {
     let ok = url.starts_with("https://www.nexusmods.com/") || url.starts_with("https://next.nexusmods.com/") || url.starts_with("https://users.nexusmods.com/");

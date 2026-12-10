@@ -60,7 +60,7 @@ export function Create() {
     return () => { live = false; };
   }, [load]);
 
-  const hasKey = !!st?.keySaved;
+  const signedIn = !!st?.signedIn;
   return (
     <div className="stack cr" style={{ maxWidth: "110em" }}>
       <div className="vtabs" role="tablist" aria-label="Create">
@@ -76,7 +76,7 @@ export function Create() {
           <PackModule pack={pack} primary />
         </div>
       )}
-      {tab === "publish" && <Publish pack={pack} mine={mine} hasKey={hasKey} prefill={prefill} onPack={() => setTab("pack")} onPublished={() => void load(who, true)} />}
+      {tab === "publish" && <Publish pack={pack} mine={mine} signedIn={signedIn} prefill={prefill} onPack={() => setTab("pack")} onPublished={() => void load(who, true)} />}
     </div>
   );
 }

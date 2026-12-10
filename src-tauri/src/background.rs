@@ -5,7 +5,7 @@
 //!
 //! Every six hours (first a minute after start), quietly:
 //! - only when the user turned it on ("mods.background", off by default, because Nexus's API policy has a user's
-//!   key used only for what the user starts): mod updates are checked; for a Premium account their files are
+//!   account used only for what the user starts): mod updates are checked; for a Premium account their files are
 //!   downloaded ahead ("mods.prefetch"), so installing them is one click and instant; with "mods.autoInstall" on
 //!   they also go in, but only while the window is closed and the game is not running. Check now always does this.
 //! - a new Pockymod is looked for ("app.updates": "auto", the default, downloads it and installs it when you are
@@ -65,8 +65,7 @@ pub async fn round(app: &AppHandle, asked: bool) -> pocket_core::Result<()> {
     } else { None };
     if let Some(list) = list {
         let _ = app.emit("updates", &list);
-        let premium = st.user.read().await.as_ref().is_some_and(|u| u.is_premium);
-        if premium && setting(app, "mods.prefetch").as_deref() != Some("0") {
+        if crate::account::premium(&st) && setting(app, "mods.prefetch").as_deref() != Some("0") {
             let mut ready = 0;
             for u in list.iter().filter(|u| u.file_id > 0) {
                 if prefetch(app, u.mod_id, u.file_id).await.is_ok() { ready += 1; }

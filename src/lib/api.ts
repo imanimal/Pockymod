@@ -19,24 +19,25 @@ export interface RateDisplay {
 
 export interface NexusUser { userId: number; name: string; isPremium: boolean; isSupporter: boolean; profileUrl?: string | null }
 export interface NexusStatus {
-  hasKey: boolean; user: NexusUser | null; rateLimit: RateDisplay;
-  /** "nexus" for a sign-in, "key" for a pasted key. */
-  signedInWith: "nexus" | "key" | null;
-  /** A personal key is saved (publishing needs one, signed in or not). */
-  keySaved: boolean;
+  signedIn: boolean;
+  /** The account as Nexus reported it this session. Null until Nexus has answered, also while signed in. */
+  user: NexusUser | null; rateLimit: RateDisplay;
   /** Nexus has issued the app's client ID, so Sign in with Nexus works. */
   signInAvailable: boolean;
+  /** Why the account couldn't be checked just now, when it couldn't. */
+  accountError: string | null;
 }
 
 export const nexus = {
   status: (refresh = false) => call<NexusStatus>("nexus_status", { refresh }),
-  setKey: (key: string) => call<NexusStatus>("nexus_set_key", { key }),
-  clearKey: () => call<NexusStatus>("nexus_clear_key"),
   /** Opens Nexus in the browser and resolves once the user has approved the app there. */
   signIn: () => call<NexusStatus>("nexus_sign_in"),
   cancelSignIn: () => call<void>("nexus_sign_in_cancel"),
+  signOut: () => call<NexusStatus>("nexus_sign_out"),
   rateLimit: () => call<RateDisplay>("rate_limit"),
   onRateLimit: (cb: (r: RateDisplay) => void) => listen<RateDisplay>("rate-limit", cb),
+  /** The account changed: Nexus answered, stopped answering, or the sign-in ended. */
+  onAccount: (cb: (a: { signedIn: boolean; user: NexusUser | null }) => void) => listen<{ signedIn: boolean; user: NexusUser | null }>("account", cb),
 };
 
 // ── browser ──
@@ -453,7 +454,7 @@ export const vanilla = {
   restore: () => call<number>("game_vanilla_restore"),
   onChange: (cb: (e: { state: "running" | "restored"; out?: number; back?: number }) => void) => listen<{ state: "running" | "restored"; out?: number; back?: number }>("vanilla", cb),
 };
-/** Endorse or track a mod on Nexus (needs the API key). */
+/** Endorse or track a mod on Nexus (needs a sign-in). */
 export const endorseMod = async (modId: number, version: string, on = true) => {
   await call<void>("mod_endorse", { modId, version, on });
   if (on) { await call<void>("endorse_mark", { modId }).catch(() => {}); window.dispatchEvent(new Event("pm-endorsed")); }
@@ -461,7 +462,7 @@ export const endorseMod = async (modId: number, version: string, on = true) => {
 export interface EndorseCandidate { modId: number; name: string; version: string }
 /** Endorsing made easy: what is not endorsed yet, endorse many at once, and "not for me". */
 export const endorse = {
-  status: () => call<{ candidates: EndorseCandidate[]; endorsed: number[]; hasKey: boolean }>("endorse_status"),
+  status: () => call<{ candidates: EndorseCandidate[]; endorsed: number[]; signedIn: boolean }>("endorse_status"),
   many: (mods: EndorseCandidate[]) => call<[number, string | null]>("endorse_many", { mods: mods.map((m) => [m.modId, m.version]) }).then((r) => { window.dispatchEvent(new Event("pm-endorsed")); return r; }),
   decline: (modIds: number[]) => call<void>("endorse_decline", { modIds }).then(() => { window.dispatchEvent(new Event("pm-endorsed")); }),
 };

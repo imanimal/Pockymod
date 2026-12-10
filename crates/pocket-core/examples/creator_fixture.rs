@@ -26,7 +26,7 @@ async fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let fixtures = root.join("crates/pocket-core/tests/fixtures/creator");
     let demo = root.join("src/lib/demo");
-    let client = NexusClient::new(None).unwrap();
+    let client = NexusClient::new().unwrap();
     let db = Mutex::new(Db::memory().unwrap());
 
     let pages = mods::fetch_author_pages(&client, member).await.unwrap();

@@ -1,4 +1,5 @@
-//! The Nexus API key lives in the OS credential store (Windows Credential Manager on Windows), never in a file or log.
+//! Secrets live in the OS credential store (Windows Credential Manager on Windows), never in a file or log. For Nexus
+//! that is the refresh token of a sign-in, and nothing else.
 
 use crate::error::{Error, Result};
 use std::fmt;
@@ -25,12 +26,13 @@ pub trait SecretStore: Send + Sync {
     fn clear(&self) -> Result<()>;
 }
 
-/// The OS store. On Windows the entry shows in Credential Manager under Windows Credentials as
-/// `nexus-api-key.Pocket Mods`: the app's first name, kept so keys saved before the rename still work.
+/// The OS store. On Windows an entry shows in Credential Manager under Windows Credentials as
+/// `nexus-sign-in.Pocket Mods`: the app's first name, kept so sign-ins saved before the rename still work.
 pub struct OsKeyring { service: String, user: String, bytes: bool }
 
 impl OsKeyring {
-    pub fn nexus() -> Self { Self::named("nexus-api-key") }
+    /// Where versions before sign-in kept a pasted Nexus API key. Only ever cleared now.
+    pub fn old_nexus_key() -> Self { Self::named("nexus-api-key") }
     /// The refresh token of a Nexus sign-in. Kept as bytes, which Windows allows 2560 of; a password is stored as
     /// UTF-16 and gets half that, and Nexus doesn't say how long its tokens are.
     pub fn nexus_sign_in() -> Self { OsKeyring { bytes: true, ..Self::named("nexus-sign-in") } }
@@ -62,7 +64,7 @@ impl SecretStore for OsKeyring {
     }
 }
 
-/// For tests and for machines without a credential store: keeps the key in memory only.
+/// For tests and for machines without a credential store: keeps the secret in memory only.
 #[derive(Default)]
 pub struct MemoryStore(Mutex<Option<String>>);
 

@@ -10,10 +10,10 @@ What the app knows about the Nexus API, and how it was checked, is in [nexus/liv
 
 ## What you need
 
-- To see your mods: nothing. Type your Nexus user name, member ID or the link to your profile. Without a key this is
+- To see your mods: nothing. Type your Nexus user name, member ID or the link to your profile. Signed out this is
   read-only and shows published mods only.
-- To publish versions: your personal API key from the Nexus site (Site preferences, API keys), added in Settings. It is
-  kept in Windows Credential Manager. With it, My mods opens on your own mods by itself.
+- To publish versions: sign in with Nexus in Settings. My mods then opens on your own mods by itself. The app doesn't
+  take API keys.
 
 ## My mods
 
@@ -45,7 +45,7 @@ The list is cached for ten minutes; the refresh key in the band asks Nexus again
    with docs and tools left out, and is saved next to your folder. You can also skip packing and choose an archive you
    made yourself.
 3. In **My mods**, press **New version** on the file you are updating (or **Publish a version** at the top). The publish
-   form opens with the mod and the file already picked. With your key, the form also shows the files Nexus takes uploads
+   form opens with the mod and the file already picked. Signed in, the form also shows the files Nexus takes uploads
    for and uses Nexus's own ID for the one you picked, so there is no ID to look up.
 4. Check the version (**Use 1.2.4** suggests the next one), the file's name and category, and write the changelog.
    Choose whether the previous version moves to Old files and whether the mod's version follows this file. A line above
@@ -95,8 +95,11 @@ the code.
 
 - Every Upload API call that publishes: the multipart upload, finalising it, the new version, the changelog. They follow
   Nexus's own GitHub Action.
+- That the Upload API takes a sign-in's access token. Nexus's action sends an API key, which the app never uses; the
+  v3 schema speaks of "a user token or an API key". If Nexus answers 401 or 403, the form says the sign-in wasn't
+  allowed to upload.
 - That the Upload API's file id equals the file's update chain (`groupId`) that the cards and the publish form start
-  with. With a key the form asks Nexus for the real list (`GET /mods/{uid}/files`) and uses its ids; the shape of that
+  with. Signed in, the form asks Nexus for the real list (`GET /mods/{uid}/files`) and uses its ids; the shape of that
   answer is also unverified, and the app accepts both shapes the schema allows.
 - That the changelog goes to the mod's composite id (gameId << 32 | modId) rather than the number in its address. The
   schema says "unique identifier", the composite id is what Nexus's other v3 calls return, and the old code used the
@@ -114,4 +117,4 @@ the code.
 - My mods: one GraphQL request per 100 mods (mods and member together), one per ten mods for their files, and one small
   v3 request per mod for unique downloads, cached for an hour. Anonymous, except that the key is sent when there is one.
 - Manage: one GraphQL request, plus the cached unique downloads.
-- Publish form with a key: one v3 request for the file list, plus one GraphQL request to match it to the update chains.
+- Publish form, signed in: one v3 request for the file list, plus one GraphQL request to match it to the update chains.

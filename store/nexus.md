@@ -44,13 +44,13 @@ Download the main file with Manual download, unzip it and run the setup exe insi
 
 The installer isn't signed yet, so Windows may say it protected your PC. Click More info, then Run anyway.
 
-On first start, paste your Nexus API key. You'll find it on nexusmods.com under your avatar, Site preferences, API keys. You can browse without one.
+On first start, press Sign in with Nexus and approve it in your browser. You can browse without signing in.
 
 [size=4][b]Updates[/b][/size]
 Pockymod checks its GitHub releases and updates itself while you're away from it. You can turn that off in Settings, Background. New versions go up here too.
 
 [size=4][b]Privacy[/b][/size]
-There's no telemetry or analytics. Your key is kept in Windows Credential Manager and only goes to Nexus. The app talks to Nexus, to GitHub for its own updates, and to the sites a mod's description links to when you open a link preview.
+There's no telemetry or analytics. Your sign-in is kept in Windows Credential Manager and only goes to Nexus. The app talks to Nexus, to GitHub for its own updates, and to the sites a mod's description links to when you open a link preview.
 
 [size=4][b]Source[/b][/size]
 Pockymod is open source under the MIT license: [url=https://github.com/imanimal/Pockymod]github.com/imanimal/Pockymod[/url]
@@ -61,11 +61,7 @@ Pockymod is free. If you want to leave a tip, I have a Ko-fi page: [url=https://
 You need Windows 10 or 11 (64-bit) and a Nexus Mods account.
 ```
 
-When Nexus registers the app and Sign in with Nexus is on, change the API key paragraph to:
-
-```
-On first start, press Sign in with Nexus and approve it in your browser. You can browse without signing in.
-```
+The page goes up once Nexus has issued the client ID: until then the app can't sign in, so it only browses.
 
 ## The file
 
@@ -95,8 +91,7 @@ Pockymod is MIT licensed. You can use, change and share it as the license says: 
 
 ## Registration email
 
-Send this before the page goes up. The policy only tolerates personal API keys in apps that are still being tested;
-a registered app gets a client ID for Sign in with Nexus, which goes in `CLIENT_ID` in
+Send this before the page goes up. A registered app gets a client ID for Sign in with Nexus, which goes in `CLIENT_ID` in
 `crates/pocket-core/src/nexus/oauth.rs`. Attach `src-tauri/icons/icon.png` as the logo.
 
 **To:** support@nexusmods.com
@@ -105,9 +100,9 @@ a registered app gets a client ID for Sign in with Nexus, which goes in `CLIENT_
 ```
 Hi,
 
-I'd like to register Pockymod with the API so it can use Sign in with Nexus. It's a free, open-source mod manager for Cyberpunk 2077 on Windows. Right now each tester pastes their own personal API key.
+I'd like to register Pockymod with the API so it can use Sign in with Nexus. It's a free, open-source mod manager for Cyberpunk 2077 on Windows. It doesn't use personal API keys anywhere, so until it has a client ID it only browses.
 
-Testing build (works with a personal API key): https://github.com/imanimal/Pockymod/releases/latest
+Testing build: https://github.com/imanimal/Pockymod/releases/latest
 Source (MIT): https://github.com/imanimal/Pockymod
 Name: Pockymod
 Short description: A mod manager for Cyberpunk 2077 on Windows. Browse, install and update Nexus mods and collections, with load order and conflict checks.

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { Key, Lcd, Module, Pill, Seg } from "../ui/pocket";
-import { background, browserPane, errorText, handler, nexus, nexusPages, pagesWhere, settings, updates, type BackgroundState, type HandlerStatus, type NexusStatus, type PagesWhere } from "../lib/api";
+import { background, browserPane, errorText, handler, nexus, pagesWhere, settings, updates, type BackgroundState, type HandlerStatus, type NexusStatus, type PagesWhere } from "../lib/api";
 import { Switch } from "../ui/pocket";
 import { toast } from "../ui/toast";
-import { API_KEY_PAGE } from "./Onboarding";
+import { held } from "../lib/tauri";
 import { Appearance } from "./Appearance";
 import { GameFolders } from "./GameFolders";
 import { About, Experiments } from "./About";
@@ -33,32 +33,32 @@ export function Settings({ onGallery }: { onGallery?: () => void }) {
 
 function NexusAccount() {
   const [st, setSt] = useState<NexusStatus | null>(null);
-  const [key, setKey] = useState("");
   // the key whose work is running
-  const [busy, setBusy] = useState<"save" | "clear" | null>(null);
+  const [busy, setBusy] = useState<"out" | "check" | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  // with sign-in on offer, the key field is an advanced option (the creator tools' Upload API still uses a key)
-  const [showKey, setShowKey] = useState(false);
 
-  useEffect(() => { nexus.status().then(setSt).catch((e) => setErr(errorText(e))).finally(() => setLoaded(true)); }, []);
+  useEffect(() => {
+    nexus.status().then(setSt).catch((e) => setErr(errorText(e))).finally(() => setLoaded(true));
+    // the sign-in can end, or Premium change, while this is open
+    return held(nexus.onAccount((a) => setSt((s) => s && { ...s, signedIn: a.signedIn, user: a.user })));
+  }, []);
 
-  const save = async () => {
-    if (!key || busy) return;
-    setBusy("save"); setErr(null);
-    try { setSt(await nexus.setKey(key)); setKey(""); toast("Key saved"); } catch (e) { setErr(errorText(e)); } finally { setBusy(null); }
+  const signOut = async () => {
+    setBusy("out"); setErr(null);
+    try { setSt(await nexus.signOut()); toast("Signed out"); } catch (e) { setErr(errorText(e)); } finally { setBusy(null); }
   };
-  const clear = async () => {
-    setBusy("clear"); setErr(null);
-    try { const wasSignedIn = st?.signedInWith === "nexus"; setSt(await nexus.clearKey()); setShowKey(false); toast(wasSignedIn ? "Signed out" : "Key removed"); } catch (e) { setErr(errorText(e)); } finally { setBusy(null); }
+  const check = async () => {
+    setBusy("check"); setErr(null);
+    try { setSt(await nexus.status(true)); } catch (e) { setErr(errorText(e)); } finally { setBusy(null); }
   };
   const user = st?.user;
-  const signedIn = st?.signedInWith === "nexus";
-  const keyOpen = !st?.signInAvailable || st.signedInWith === "key" || showKey;
   const rl = st?.rateLimit;
+  // signed in, but Nexus couldn't be asked who it is: no name and no Premium until it answers
+  const unconfirmed = !!st?.signedIn && !user;
 
   return (
-    <Module icon="key" title="Nexus account" count={user ? user.name : st?.hasKey ? "key saved" : loaded ? "not connected" : undefined}>
+    <Module icon="key" title="Nexus account" count={user ? user.name : st?.signedIn ? "signed in" : loaded ? "not connected" : undefined}>
       <div className="grid2" style={{ alignItems: "start" }}>
         <div className="stack" style={{ gap: ".7em" }}>
           {!loaded ? (
@@ -69,34 +69,21 @@ function NexusAccount() {
               {user.isPremium ? <Pill tone="ok">Premium</Pill> : <Pill>Free account</Pill>}
               {user.isSupporter && <Pill>Supporter</Pill>}
             </div>
+          ) : unconfirmed ? (
+            <p>Signed in. Nexus hasn't confirmed your account yet, so downloads go through the Nexus page for now</p>
+          ) : st && !st.signInAvailable ? (
+            <p>Signing in with Nexus isn't switched on in this build yet. Browsing works without it</p>
           ) : (
-            <p>{st?.signInAvailable ? "Sign in" : "Paste an API key"} to download, endorse and track</p>
+            <p>Sign in to download, endorse, and track</p>
           )}
-          {loaded && !st?.hasKey && <NexusSignIn status={st} primary onDone={setSt} />}
-          {signedIn && (
+          {loaded && !st?.signedIn && <NexusSignIn status={st} primary onDone={(s) => { setErr(null); setSt(s); }} />}
+          {st?.signedIn && (
             <div className="actions">
-              <Key variant="ghost" icon="power" onClick={clear} disabled={!!busy} busy={busy === "clear"} title="Forget this sign-in, and any saved API key, on this PC">Sign out</Key>
+              {unconfirmed && <Key icon="refresh" onClick={check} disabled={!!busy} busy={busy === "check"} title="Ask Nexus about your account again">Check again</Key>}
+              <Key variant="ghost" icon="power" onClick={signOut} disabled={!!busy} busy={busy === "out"} title="Forget this sign-in on this PC and tell Nexus to end it">Sign out</Key>
             </div>
           )}
-          {loaded && st?.signInAvailable && st.signedInWith !== "key" && (
-            <div className="actions">
-              <Key size="sm" variant="ghost" icon="chevron" className={keyOpen ? "rot-key" : ""} onClick={() => setShowKey(!showKey)} aria-expanded={keyOpen}
-                title={signedIn ? "Only the creator tools use a key, to publish your mods" : "A personal key from your Nexus settings, if you'd rather not sign in"}>
-                {signedIn ? (st.keySaved ? "API key for publishing, saved" : "API key for publishing") : "Use an API key instead"}</Key>
-            </div>
-          )}
-          {loaded && keyOpen && <>
-            <label className="fbox" style={{ flex: "none" }}>
-              <input className="finput" type="password" autoComplete="off" spellCheck={false} placeholder={st?.keySaved ? "Replace saved key" : "Personal API key"}
-                value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && key) void save(); }} aria-label="Nexus API key" />
-            </label>
-            <div className="actions">
-              <Key icon="check" onClick={save} disabled={!!busy || !key} busy={busy === "save"} title={key ? "Saved in Windows Credential Manager" : "Paste a key first"}>Save</Key>
-              {st?.signedInWith !== "key" && <Key variant="ghost" icon="web" onClick={() => nexusPages.url(API_KEY_PAGE).catch((e) => setErr(errorText(e)))} title="Nexus, Site preferences, API keys">Get my key</Key>}
-              {st?.signedInWith === "key" && <Key variant="ghost" icon="trash" onClick={clear} disabled={!!busy} busy={busy === "clear"} title="Forget the key saved in Windows Credential Manager">Remove key</Key>}
-            </div>
-          </>}
-          {err && <div className="note bad">{err}</div>}
+          {err ? <div className="note bad">{err}</div> : st?.accountError ? <div className="note warn">{st.accountError}</div> : null}
           {user && !user.isPremium && <PremiumTips />}
         </div>
         {rl && (

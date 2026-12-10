@@ -15,18 +15,15 @@ npm run dev            # the UI alone in a browser, with demo data
 ```
 npm test                                               # UI tests
 cargo test -p pocket-core                              # core tests
-cargo test -p pocket-core --test live -- --ignored     # live checks against the Nexus API (no key needed)
+cargo test -p pocket-core --test live -- --ignored     # live checks against the Nexus API (no account needed)
 cargo run -p pocket-core --example nexus_probe         # log the live mods() response shape
 ```
 
-To try Sign in with Nexus before the app has its own client ID, start it with the test client from Nexus's
-[OAuth guide](https://modding.wiki/en/api/oauth2-guide), which calls back on port 8089:
-
-```
-set POCKYMOD_NEXUS_CLIENT_ID=public_test
-set POCKYMOD_NEXUS_CALLBACK_PORT=8089
-npm run tauri dev
-```
+Sign in with Nexus needs the client ID Nexus issues on registration: `CLIENT_ID` in
+`crates/pocket-core/src/nexus/oauth.rs`. While it is empty the app offers no sign-in and only browses. The client ID,
+the OAuth endpoints, the callback address (`http://127.0.0.1:41477/callback`), and the API host are constants. Do not
+add an environment variable, setting, or flag that changes any of them at run time, and do not add a way to use a
+Nexus API key. [nexus/compliance.md](nexus/compliance.md) has the rules the sign-in code keeps to.
 
 ## Where things are
 

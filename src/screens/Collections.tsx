@@ -134,7 +134,10 @@ function CheckBody({ load, onClose, onQueued, all }: { load: () => Promise<Colle
   const [err, setErr] = useState<string | null>(null);
   const [optional, setOptional] = useState(false);
   const [premium, setPremium] = useState(false);
-  useEffect(() => { nexus.status().then((s) => setPremium(!!s.user?.isPremium)).catch(() => {}); }, []);
+  useEffect(() => {
+    nexus.status().then((s) => setPremium(!!s.user?.isPremium)).catch(() => {});
+    return held(nexus.onAccount((a) => setPremium(!!a.user?.isPremium)));
+  }, []);
   const [busy, setBusy] = useState(false);
   const [tries, setTries] = useState(0);
   // how many of its files have been looked up on Nexus so far

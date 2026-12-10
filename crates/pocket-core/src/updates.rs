@@ -1,6 +1,6 @@
 //! Update checks for installed mods: one `legacyModsByDomain` request per 50 mods, anonymous. A mod has an update
 //! when its Nexus version differs from the installed file's version and it was updated after the install.
-//! Ignored mods are skipped. (The v1 `mods/updated.json` call needs a key and gives only IDs; this gives versions.)
+//! Ignored mods are skipped. (The v1 `mods/updated.json` call needs an account and gives only IDs; this gives versions.)
 
 use crate::db::Db;
 use crate::error::Result;

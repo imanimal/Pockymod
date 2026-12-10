@@ -6,7 +6,7 @@
 //!   `uploader` (the name, any case) works too; `author` is the free-text credit and also matches other people's mods.
 //! - Anonymous requests see only published mods, with or without `viewUploaderHidden: true`.
 //! - `user(id)` and `userByName(name)` answer anonymously, and so does `user.modAnalyticsByMonth` (totals for all
-//!   games). `modAnalyticsForMonth` (per mod) is refused without the owner's key.
+//!   games). `modAnalyticsForMonth` (per mod) is refused to anyone but the owner.
 //! - `ModFile` has `groupId` (the update chain every version of a file shares), `totalDownloads`, `uniqueDownloads`,
 //!   `scannedV2` (the virus scan) and `changelogText` (that version's changelog lines).
 //! - `modRequirements.modsRequiringThisMod` counts and lists the mods that require this one.
@@ -14,8 +14,8 @@
 //! - v3 `GET /games/{domain}/mods/{id}` answers anonymously with `data.id`, the composite uid
 //!   (gameId << 32 | modId, the same number as GraphQL `uid`), and `data.stats.unique_downloads`.
 //!
-//! UNVERIFIED (needs an author's key): hidden, unpublished and under-moderation mods showing to their owner with
-//! `viewUploaderHidden` and a key; v3 `GET /mods/{uid}/files` and its shape; that its file ids (the Upload API's
+//! UNVERIFIED (needs an author's account): hidden, unpublished and under-moderation mods showing to their owner with
+//! `viewUploaderHidden` when signed in; v3 `GET /mods/{uid}/files` and its shape; that its file ids (the Upload API's
 //! "file id", formerly "file group id") are GraphQL's `groupId`. The website paths in `ModLinks` are unverified too:
 //! the site sits behind a bot check that answers 403 to anything but a browser.
 
@@ -226,7 +226,7 @@ pub struct MyMods {
     pub totals: Totals,
     /// Every game.
     pub this_month: Option<Month>,
-    /// Signed in as this member: with the key Nexus may also list hidden and unpublished mods (UNVERIFIED).
+    /// Signed in as this member: Nexus may then also list hidden and unpublished mods (UNVERIFIED).
     pub own: bool,
     /// Pinned mods Nexus did not return (not published yet, or removed), with their pages.
     pub missing_pinned: Vec<Missing>,
@@ -267,7 +267,7 @@ pub struct ModManage {
     pub links: ModLinks,
 }
 
-/// A file of a mod as the Upload API lists it: the id a new version goes to. UNVERIFIED shape (needs a key).
+/// A file of a mod as the Upload API lists it: the id a new version goes to. UNVERIFIED shape (needs an author).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UploadTarget {
@@ -361,7 +361,7 @@ pub fn parse_files(data: &Value) -> Result<BTreeMap<u32, Vec<AuthorFile>>> {
 pub fn parse_v3_unique(v: &Value) -> Option<u64> { v.pointer("/data/stats/unique_downloads").and_then(num) }
 
 /// The files of a mod from v3 `GET /mods/{uid}/files`. Accepts `data.mod_files` or a bare `data` list, since the
-/// shape could not be checked without a key.
+/// shape could not be checked without an author's account.
 pub fn parse_upload_targets(v: &Value) -> Vec<UploadTarget> {
     let list = v.pointer("/data/mod_files").or_else(|| v.get("data").filter(|d| d.is_array())).or_else(|| v.get("mod_files"))
         .and_then(Value::as_array).cloned().unwrap_or_default();
@@ -548,11 +548,7 @@ pub async fn fetch_files(client: &NexusClient, mod_ids: &[u32]) -> Result<Vec<Va
 
 /// The v3 mod record, anonymous (it carries unique downloads, which GraphQL does not).
 pub async fn fetch_v3_mod(client: &NexusClient, mod_id: u32) -> Result<Value> {
-    let url = format!("{}/games/{}/mods/{mod_id}", super::UPLOAD_BASE, crate::GAME_DOMAIN);
-    let r = client.http().get(url).header("Accept", "application/json").send().await?;
-    let status = r.status().as_u16();
-    if !r.status().is_success() { return Err(Error::Http { status, message: "v3 mod".into() }); }
-    Ok(r.json().await?)
+    client.v3_open(&format!("/games/{}/mods/{mod_id}", crate::GAME_DOMAIN)).await
 }
 
 /// Unique downloads per mod, cached for an hour; mods whose number cannot be read are left out.
@@ -618,14 +614,12 @@ pub async fn manage(client: &NexusClient, db: &Mutex<Db>, mod_id: u32) -> Result
     manage_from(&d, unique)
 }
 
-/// The files the Upload API knows for a mod, matched to its update chains. Needs the author's key.
-pub async fn upload_targets(client: &NexusClient, key: &str, mod_id: u32) -> Result<Vec<UploadTarget>> {
-    let url = format!("{}/mods/{}/files", super::UPLOAD_BASE, mod_uid(u64::from(mod_id)));
-    let r = client.http().get(url).header("apikey", key).header("Accept", "application/json").send().await?;
-    let status = r.status().as_u16();
-    if status == 401 || status == 403 { return Err(Error::Http { status, message: "Only the mod's owner and team can upload to it".into() }); }
-    if !r.status().is_success() { return Err(Error::Http { status, message: r.text().await.unwrap_or_default().chars().take(200).collect() }); }
-    let v: Value = r.json().await?;
+/// The files the Upload API knows for a mod, matched to its update chains. Asked as the signed-in author.
+pub async fn upload_targets(client: &NexusClient, mod_id: u32) -> Result<Vec<UploadTarget>> {
+    let v = client.v3(reqwest::Method::GET, &format!("/mods/{}/files", mod_uid(u64::from(mod_id))), None).await.map_err(|e| match e {
+        Error::Http { status: 403, .. } => Error::Http { status: 403, message: "Nexus didn't allow it for this sign-in. Only the mod's owner and team can upload to it".into() },
+        e => e,
+    })?;
     let mut targets = parse_upload_targets(&v);
     let (d, _) = client.graphql_raw(&files_query(&[mod_id]), json!({})).await?;
     let files = parse_files(&d)?.remove(&mod_id).unwrap_or_default();

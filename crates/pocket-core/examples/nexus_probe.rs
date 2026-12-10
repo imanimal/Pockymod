@@ -1,12 +1,14 @@
 //! Live test of the Nexus v2 API for cyberpunk2077, using the app's own client and queries.
 //! It logs the real response shape of `mods()` and checks each claim in the spec's "reported but not confirmed" list.
 //!
-//!     cargo run -p pocket-core --example nexus_probe -- [--stored-key] [--out docs/nexus]
+//!     cargo run -p pocket-core --example nexus_probe -- [--signed-in] [--out docs/nexus]
 //!
-//! Without --stored-key it runs anonymously (v2 browsing works without a key). With it, it uses the key saved in
-//! Windows Credential Manager by the app, and also tries the v1 calls that need a key. The key is never printed.
+//! Without --signed-in it runs anonymously (v2 browsing works without an account). With it, it uses the sign-in the
+//! app saved in Windows Credential Manager, and also tries the v1 calls that need an account. Close the app first:
+//! a refresh token may only work once, and the probe saves the new one back for the app. Nothing secret is printed.
 
 use pocket_core::credentials::{OsKeyring, SecretStore};
+use pocket_core::nexus::oauth::Tokens;
 use pocket_core::nexus::graphql::{self, BrowseQuery, SortKey};
 use pocket_core::nexus::NexusClient;
 use serde_json::{json, Value};
@@ -16,16 +18,26 @@ use std::path::PathBuf;
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let stored = args.iter().any(|a| a == "--stored-key");
+    let stored = args.iter().any(|a| a == "--signed-in");
     let out: PathBuf = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).map(PathBuf::from).unwrap_or_else(|| "docs/nexus".into());
-    let key = if stored { OsKeyring::nexus().get().expect("credential store") } else { None };
-    if stored && key.is_none() { eprintln!("No key stored; running anonymously."); }
-    let client = NexusClient::new(key).expect("client");
+    let client = NexusClient::new().expect("client");
+    if stored {
+        match OsKeyring::nexus_sign_in().get().expect("credential store") {
+            Some(refresh) => {
+                client.set_sign_in(Some(Tokens::from_refresh(refresh)));
+                client.set_token_saver(std::sync::Arc::new(|t| {
+                    let store = OsKeyring::nexus_sign_in();
+                    let _ = match t.and_then(|t| t.refresh.as_ref()) { Some(r) => store.set(r), None => store.clear() };
+                }));
+            }
+            None => eprintln!("No sign-in saved; running anonymously."),
+        }
+    }
     let mut md = String::new();
     let mut checks: Vec<(String, String, String)> = Vec::new();
     let mut check = |claim: &str, result: &str, note: String| checks.push((claim.into(), result.into(), note));
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M UTC");
-    writeln!(md, "# Nexus live probe\n\nRun: {now}. Auth: {}. Game: cyberpunk2077 (gameId {}).\n", if client.has_key() { "personal API key" } else { "none (anonymous)" }, graphql::GAME_ID).unwrap();
+    writeln!(md, "# Nexus live probe\n\nRun: {now}. Auth: {}. Game: cyberpunk2077 (gameId {}).\n", if client.signed_in() { "Sign in with Nexus" } else { "none (anonymous)" }, graphql::GAME_ID).unwrap();
 
     // 1. Schema: the arguments and types around mods()
     let intro = r#"query { q: __type(name: "Query") { fields { name args { name } } }
@@ -93,7 +105,7 @@ async fn main() {
     let has_gv = mod_fields.iter().any(|f| f.to_lowercase().contains("gameversion"));
     check("Mod has no game-version field", if has_gv { "differs" } else { "confirmed" }, "nothing on Mod; version is the mod's own".into());
     check("collectionsV2 has a game-version filter", ok(cfilter.iter().any(|f| f == "gameVersion")), format!("sort options: {}", csort.join(", ")));
-    check("v1 REST has no search; mods/updated returns IDs and timestamps", if client.has_key() { "see below" } else { "not checked" }, "v1 answers 401 without a key".into());
+    check("v1 REST has no search; mods/updated returns IDs and timestamps", if client.signed_in() { "see below" } else { "not checked" }, "v1 answers 401 without an account".into());
 
     // 4. Detail, file list, derived counts
     let detail = client.mod_detail(4198).await;
@@ -108,11 +120,11 @@ async fn main() {
     let dc = client.derived_counts(&BrowseQuery::default()).await;
     check("Derived filter counts in one aliased request", ok(dc.is_ok()), format!("{:?}", dc.map(|v| v.into_iter().map(|(k, n)| format!("{k}={n}")).collect::<Vec<_>>().join(" "))));
 
-    if client.has_key() {
+    if client.signed_in() {
         match client.validate().await { Ok(u) => check("v1 validate", "confirmed", format!("premium: {}, supporter: {}", u.is_premium, u.is_supporter)), Err(e) => check("v1 validate", "failed", e.to_string()) }
         match client.updated_mods("1d").await { Ok(u) => check("v1 mods/updated", "confirmed", format!("{} mods, first: {:?}", u.len(), u.first())), Err(e) => check("v1 mods/updated", "failed", e.to_string()) }
         let rl = client.rate_limit();
-        check("Rate-limit headers on keyed requests", ok(rl.remaining.is_some()), format!("{rl:?}"));
+        check("Rate-limit headers on signed-in requests", ok(rl.remaining.is_some()), format!("{rl:?}"));
     }
 
     writeln!(md, "## Section 4 claims\n\n| Claim | Result | Notes |\n|---|---|---|").unwrap();
